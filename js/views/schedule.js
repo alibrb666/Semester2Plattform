@@ -1,7 +1,8 @@
 import { State } from '../state.js';
 import { Storage } from '../storage.js';
 import { uuid, getWeekMonday, getWeekDays, getDayName, isoDate, isSameDay,
-  timeToMinutes, minutesToTime, snapMinutes, renderIcons, addDays, endOfDay, localeTag } from '../util.js';
+  timeToMinutes, minutesToTime, snapMinutes, renderIcons, addDays, endOfDay, localeTag,
+  resolveSubjectColorHex } from '../util.js';
 import { Modal } from '../components/modal.js';
 import { Toast } from '../components/toast.js';
 import { SessionTracker } from '../components/sessionTracker.js';
@@ -41,10 +42,9 @@ function getDayTimeRange(events, blocks) {
   return { start: Math.max(6, minH), end: Math.min(22, maxH) };
 }
 
-function getColor(subjectId) {
-  if (!subjectId) return 'var(--subject-kbs)';
-  const subj = State.getSubjects().find(s => s.id === subjectId);
-  return subj?.colorHex || `var(--subject-${subjectId})`;
+function getColor(subjectId, title) {
+  if (!subjectId) return resolveSubjectColorHex({ name: title?.trim() });
+  return State.getSubject(subjectId)?.colorHex || `var(--subject-${subjectId}, var(--accent))`;
 }
 
 /* ── Time helpers ──────────────────────────────────────── */
@@ -250,6 +250,15 @@ function _buildHourLines(totalH = TOTAL_H, hourH = HOUR_H) {
   return html;
 }
 
+function styleScheduleBlock(el, top, height, color, label, time, location) {
+  el.style.top = `${top}px`;
+  el.style.height = `${height}px`;
+  el.style.setProperty('--schedule-block-color', color);
+  el.classList.toggle('compact', height < 56);
+  el.classList.toggle('short', height < 36);
+  el.title = [label, time, location].filter(Boolean).join('\n');
+}
+
 /* ── Block placement (week) ────────────────────────────── */
 function _placeBlocks(container, weekDays) {
   const blocks = State.getBlocks();
@@ -281,13 +290,13 @@ function _placeBlocks(container, weekDays) {
 
     const top    = timeToTop(block.startTime);
     const height = blockHeight(block.startTime, block.endTime);
-    const color  = getColor(block.subjectId);
+    const color  = getColor(block.subjectId, block.label);
     const icsHit = useIcs && !block.locked && icsOverlapsBlock(block, weekDays, weekIcs);
 
     const el = document.createElement('div');
     el.className = `schedule-block${block.locked ? ' locked' : ''}${icsHit ? ' conflict' : ''}`;
     el.dataset.blockId = block.id;
-    el.style.cssText = `top:${top}px;height:${Math.max(24,height)}px;background:${color}22;color:${color};border:1px solid ${color}44`;
+    styleScheduleBlock(el, top, Math.max(24, height), color, block.label, `${block.startTime}–${block.endTime}`);
     el.innerHTML = `
       <div class="schedule-block-label">${block.label || ''}</div>
       <div class="schedule-block-time">${block.startTime}–${block.endTime}</div>
@@ -318,16 +327,16 @@ function _placeIcsEvents(container, weekDays) {
     const en = dateToHm(ev.endsAt);
     const top = timeToTop(st);
     const height = Math.max(24, blockHeight(st, en));
-    const color = getColor(ev.subjectId);
+    const color = getColor(ev.subjectId, ev.title);
 
     const el = document.createElement('div');
     el.className = 'schedule-block ics-sync locked';
     el.dataset.icsId = ev.id;
-    el.style.cssText = `top:${top}px;height:${height}px;background:${color}18;color:${color};border:1px solid ${color}55`;
+    styleScheduleBlock(el, top, height, color, ev.title, `${st}–${en}`, ev.location);
     el.innerHTML = `
       <div class="schedule-block-label">${ev.title || 'Termin'}</div>
       <div class="schedule-block-time">${st}–${en}</div>
-      ${ev.location ? `<div style="font-size:10px;opacity:.85">${ev.location}</div>` : ''}`;
+      ${ev.location ? `<div class="schedule-block-location">${ev.location}</div>` : ''}`;
     col.appendChild(el);
   });
 }
@@ -355,15 +364,15 @@ function _placeBlocksDay(container, dateObj) {
 
     const top    = timeToTopDay(block.startTime);
     const height = blockHeight(block.startTime, block.endTime, DAY_HOUR_H);
-    const color  = getColor(block.subjectId);
+    const color  = getColor(block.subjectId, block.label);
 
     const el = document.createElement('div');
     el.className = `schedule-block day-view-block${block.locked ? ' locked' : ''}`;
     el.dataset.blockId = block.id;
-    el.style.cssText = `top:${top}px;height:${Math.max(40,height)}px;background:${color}22;color:${color};border:1px solid ${color}44`;
+    styleScheduleBlock(el, top, Math.max(40, height), color, block.label, `${block.startTime}–${block.endTime}`);
     el.innerHTML = `
-      <div class="schedule-block-label" style="white-space:normal;font-weight:600">${block.label || ''}</div>
-      <div class="schedule-block-time" style="font-size:12px">${block.startTime} – ${block.endTime}</div>
+      <div class="schedule-block-label">${block.label || ''}</div>
+      <div class="schedule-block-time">${block.startTime}–${block.endTime}</div>
       ${!block.locked ? '<div class="block-resize-handle" data-role="resize"></div>' : ''}`;
     col.appendChild(el);
   });
@@ -388,16 +397,16 @@ function _placeIcsEventsDay(container, dateObj) {
     const en = dateToHm(ev.endsAt);
     const top    = timeToTopDay(st);
     const height = Math.max(48, blockHeight(st, en, DAY_HOUR_H));
-    const color  = getColor(ev.subjectId);
+    const color  = getColor(ev.subjectId, ev.title);
 
     const el = document.createElement('div');
     el.className = 'schedule-block ics-sync locked day-view-block';
     el.dataset.icsId = ev.id;
-    el.style.cssText = `top:${top}px;height:${height}px;background:${color}18;color:${color};border:1px solid ${color}55;cursor:pointer`;
+    styleScheduleBlock(el, top, height, color, ev.title, `${st}–${en}`, ev.location);
     el.innerHTML = `
-      <div class="schedule-block-label" style="white-space:normal;font-weight:600;font-size:13px">${ev.title || 'Termin'}</div>
-      <div class="schedule-block-time" style="font-size:12px;margin-top:2px">${st} – ${en}</div>
-      ${ev.location ? `<div style="font-size:11px;opacity:.8;margin-top:2px">${ev.location}</div>` : ''}`;
+      <div class="schedule-block-label">${ev.title || 'Termin'}</div>
+      <div class="schedule-block-time">${st}–${en}</div>
+      ${ev.location ? `<div class="schedule-block-location">${ev.location}</div>` : ''}`;
     col.appendChild(el);
   });
 }
