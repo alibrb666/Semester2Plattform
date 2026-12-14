@@ -17,6 +17,7 @@ const TOTAL_H = END_H - START_H;
 
 let _weekOffset = 0;
 let _dragState   = null;
+let _weekDragListeners = null;
 let _scheduleMinuteTimer = null;
 let _viewMode = 'week';   // 'week' | 'day'
 let _dayDate  = null;     // ISO string for day view
@@ -83,6 +84,9 @@ function jsDateToDayKey(d)  { return dayIndexToKey((d.getDay() + 6) % 7); }
 /* ── Entry point ───────────────────────────────────────── */
 export function renderSchedule(container) {
   if (_scheduleMinuteTimer) { clearInterval(_scheduleMinuteTimer); _scheduleMinuteTimer = null; }
+  _weekDragListeners?.abort();
+  _weekDragListeners = null;
+  _dragState = null;
   _viewMode = State.getSettings().scheduleViewMode || 'week';
 
   if (_viewMode === 'day') {
@@ -502,6 +506,10 @@ function _updateTimeIndicator(container, todayIdx, startH = START_H, endH = END_
    WEEK VIEW EVENTS
 ══════════════════════════════════════════════════════════ */
 function _bindWeekEvents(container, weekDays, subjects) {
+  const grid = container.querySelector('#schedule-grid');
+  _weekDragListeners = new AbortController();
+  const { signal } = _weekDragListeners;
+
   // Toggle
   container.querySelector('#btn-view-week')?.addEventListener('click', () => {});
   container.querySelector('#btn-view-day')?.addEventListener('click', () => {
@@ -517,7 +525,7 @@ function _bindWeekEvents(container, weekDays, subjects) {
   container.querySelector('#btn-add-block')?.addEventListener('click', () => openBlockModal(null, subjects, weekDays, container));
 
   // Click on existing block / ICS event
-  container.addEventListener('click', e => {
+  grid.addEventListener('click', e => {
     const icsEl = e.target.closest('.schedule-block.ics-sync');
     if (icsEl?.dataset?.icsId) {
       openIcsSubjectModal(icsEl.dataset.icsId, subjects, container);
@@ -531,7 +539,7 @@ function _bindWeekEvents(container, weekDays, subjects) {
   });
 
   // Drag to move
-  container.addEventListener('mousedown', e => {
+  grid.addEventListener('mousedown', e => {
     const block = e.target.closest('.schedule-block:not(.locked)');
     if (!block || e.target.closest('[data-role="resize"]')) return;
     e.preventDefault();
@@ -543,7 +551,7 @@ function _bindWeekEvents(container, weekDays, subjects) {
   });
 
   // Drag to resize
-  container.addEventListener('mousedown', e => {
+  grid.addEventListener('mousedown', e => {
     const handle = e.target.closest('[data-role="resize"]');
     if (!handle) return;
     e.preventDefault();
@@ -574,13 +582,13 @@ function _bindWeekEvents(container, weekDays, subjects) {
     }
     _placeBlocks(container, weekDays);
     _placeIcsEvents(container, weekDays);
-  });
+  }, { signal });
 
   document.addEventListener('mouseup', () => {
     if (!_dragState) return;
     container.querySelectorAll('.schedule-block.dragging').forEach(b => b.classList.remove('dragging'));
     _dragState = null;
-  });
+  }, { signal });
 
   // Dblclick on empty col to add block
   container.querySelectorAll('.schedule-day-col').forEach((col, di) => {
