@@ -27,7 +27,7 @@
   },
   "homepage": "https://github.com/alibrb666/Semester2Plattform#readme",
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.3",
+    "@electric-sql/pglite": "^0.3.16",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
