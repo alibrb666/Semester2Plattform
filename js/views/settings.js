@@ -1,4 +1,5 @@
 import { State } from '../state.js';
+import { sanitizeImportedState } from '../lib/importValidation.js';
 import { Storage } from '../storage.js';
 import { Theme } from '../theme.js';
 import { renderIcons, setPhases, applySubjectColors, localeTag, resolveSubjectColorHex, escapeHtml, safeColor, safeIdent, subjectVar, createPdfFrame } from '../util.js';
@@ -922,11 +923,11 @@ function exportData() {
 }
 
 function normalizeImportedState(input) {
-  if (!input || typeof input !== 'object') throw new Error('Ungültiges Backup-Format.');
-  const hasMinimumShape = Array.isArray(input.sessions) && Array.isArray(input.subjects) && input.settings && typeof input.settings === 'object';
-  if (!hasMinimumShape) throw new Error('Backup enthält keine gültigen Lerndaten.');
-  const version = Number(input.version || 0);
-  const migrated = version < 2 ? Storage.migrate({ ...input }, version) : input;
+  const { state: safe, dropped } = sanitizeImportedState(input);
+  const droppedTotal = Object.values(dropped).reduce((a, b) => a + b, 0);
+  if (droppedTotal) console.warn('[Import] dropped invalid entries:', dropped);
+  const version = Number(safe.version || 0);
+  const migrated = version < 2 ? Storage.migrate({ ...safe }, version) : safe;
   return {
     ...migrated,
     schedulePrefs: migrated.schedulePrefs || {
