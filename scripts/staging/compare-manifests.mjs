@@ -103,7 +103,9 @@ export function compareManifests(srcText, tgtText, { subset = 'all' } = {}) {
       const tVal = t.get(key);
       if (type === 'table' && sVal.cols !== tVal.cols) { block.push(`table: ${key}: column set differs (${sVal.cols} vs ${tVal.cols}) – content cannot be verified reliably`); continue; }
       if (!same(sVal, tVal)) {
-        const what = type === 'table' ? (sVal.count !== tVal.count ? `rows ${sVal.count} -> ${tVal.count}` : 'content differs (same row count)') : 'differs';
+        const SHOW = ['grant', 'schemaacl', 'defacl', 'rls', 'owner', 'count'];
+        const what = type === 'table' ? (sVal.count !== tVal.count ? `rows ${sVal.count} -> ${tVal.count}` : 'content differs (same row count)')
+          : SHOW.includes(type) ? `differs: "${sVal}" -> "${tVal}"` : 'differs';
         block.push(`${type}: ${key} ${what}`);
       } else pass(type);
     }

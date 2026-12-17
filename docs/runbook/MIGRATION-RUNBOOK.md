@@ -13,25 +13,23 @@ export PSQL="psql $PROD_DB_URL -v ON_ERROR_STOP=1"
 ## Phase 0 – Vorbereitung (Produktion nur lesend)
 
 ### 0.1 Backup (lesend)
-Zusätzlich zum vorhandenen verschlüsselten Dump entstehen zwei Sicherungen. Beide werden nur lesend erstellt und vor dem Ablegen verschlüsselt. Ablage ausschließlich **außerhalb des Repositorys**, z. B. unter `/srv/backup/s2p/`.
+Zusätzlich zum vorhandenen verschlüsselten Dump entsteht eine Sicherung im offiziellen Supabase-Format (Rollen, Schema, Daten) plus ein **Manifest**. Alles wird nur lesend erstellt und vor dem Ablegen verschlüsselt. Ablage ausschließlich **außerhalb des Repositorys**, z. B. unter `/srv/backup/s2p/`.
 
 ```bash
-B=/srv/backup/s2p/$(date +%F) && mkdir -p "$B" && chmod 700 "$B" && cd "$B"
-SB="npx --yes supabase@3.7.0"
-# a) Supabase-Format (Rollen, Schema, Daten inkl. auth.users/identities und storage-Metadaten)
-$SB db dump --remote="$PROD_DB_URL" --role-only -f roles.sql
-$SB db dump --remote="$PROD_DB_URL"             -f schema.sql
-# Von Supabase verwaltete Tabellen, die beim Einspielen nicht beschreibbar sind (z. B. storage.buckets_vectors), ausschließen (W8)
-EXCL=$(psql "$PROD_DB_URL" -tA -c "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname in ('auth','storage','realtime','supabase_functions','vault','graphql','extensions','net','pgsodium') and not has_table_privilege('postgres', c.oid, 'INSERT')" | paste -sd, -)
-for t in ${EXCL//,/ }; do psql "$PROD_DB_URL" -tAc "select '$t', count(*) from $t"; done   # erwartet 0, außer *.schema_migrations/storage.migrations (Buchführung der Dienste)
-$SB db dump --remote="$PROD_DB_URL" --data-only --use-copy ${EXCL:+-x "$EXCL"} -f data.sql
-# b) klassischer Gesamt-Dump als zweite, unabhängige Kopie
-pg_dump "$PROD_DB_URL" -Fc --no-owner -f full.dump
-# Prüfsummen, dann verschlüsseln und Klartext löschen
-sha256sum roles.sql schema.sql data.sql full.dump > SHA256SUMS
-tar -cf - roles.sql schema.sql data.sql full.dump SHA256SUMS | age -r <public-key> -o s2p-$(date +%F).tar.age
-shred -u roles.sql schema.sql data.sql full.dump
+B=/srv/backup/s2p/$(date +%F)
+PROD_DB_URL='<Session-Pooler-URL, nur in dieser Shell>' scripts/staging/restore-rehearsal.sh backup "$B"
+# erzeugt: manifest.txt, roles.sql, schema.sql, data.sql, SHA256SUMS
+cd "$B" && tar -cf - manifest.txt roles.sql schema.sql data.sql SHA256SUMS | age -r <public-key> -o s2p-$(date +%F).tar.age
+shred -u manifest.txt roles.sql schema.sql data.sql SHA256SUMS
 ```
+
+Was `backup` tut (alles lesend, Fehler brechen ab):
+1. Manifest der Quelle (`scripts/staging/restore-manifest.sql`, Transaktion `read only`): Zeilenzahlen und Inhalts-Prüfsummen aller Tabellen in `public`/`migration_admin`, der relevanten Spalten von `auth.users`, `auth.identities`, `auth.mfa_factors`, `storage.buckets`, `storage.objects`, Zeilenzahlen der übrigen `auth`/`storage`-Tabellen, Prüfsummen der Benutzer-ID-Mengen je Tabelle, RLS-Flags, Rechte, Eigentümer, Default Privileges, Funktionen (Definition, `SECURITY DEFINER`, `search_path`, `EXECUTE`), Policies und Trigger (auch auf `auth`/`storage`), Server-, Extension- und Dienst-Schemaversionen sowie die Tabellen, die nicht wiederherstellbar sind. Das Manifest enthält keine Personendaten, nur Zahlen, Prüfsummen und Katalogdaten.
+2. Genau **ein** Daten-Dump (`--data-only --use-copy`). Ausgeschlossen werden genau die Tabellen, die das Manifest als nicht beschreibbar ausweist (W8); ihre Zeilenzahl steht im Manifest und wird bei der Abnahme bewertet.
+3. Zweites Manifest; weicht es vom ersten ab, hat sich die Quelle während des Backups verändert → Abbruch, Backup wiederholen.
+
+Der frühere zusätzliche `pg_dump -Fc full.dump` entfällt: Er war ein zweiter, redundanter Daten-Dump, den kein Wiederherstellungsweg nutzt und keine Probe prüfte. Unabhängige Zweitkopie bleibt der bereits vorhandene, verschlüsselte Gesamt-Dump (Backup-Status im Auftrag).
+
 Die Dumps enthalten personenbezogene Daten und Passwort-Hashes. Sie dürfen nie ins Repository, in Tickets oder in die CI.
 
 ### 0.2 Schema-Abgleich
@@ -45,38 +43,63 @@ Die Dumps enthalten personenbezogene Daten und Passwort-Hashes. Sie dürfen nie 
 |---|---|---|
 | W1 | Das Backup sicherte aus `auth` nur `auth.users`. Es fehlten `auth.identities` (ohne sie ist nach einer Wiederherstellung keine E-Mail-Anmeldung möglich), Rollen und Vault. | 0.1 sichert jetzt Rollen, Schema und alle Daten inkl. `auth`. |
 | W2 | Die Generalprobe lief gegen ein nacktes `postgres:17` mit Stub-Schema: kein echtes Auth, PostgREST oder Storage. Auth-Konten wurden nur als IDs übernommen, der Restore-Befehl war ein Platzhalter. | Die Probe läuft jetzt gegen einen echten, lokalen Supabase-Stack (Staging-Stack) mit definierten Abnahmekriterien. |
-| W3 | Ein Schema-Dump enthält keine Objekte in `auth`. Der Trigger `on_auth_user_created` auf `auth.users` fehlt nach jeder Wiederherstellung, und Registrierungen erzeugen dann keine Profile mehr. | Nach der Wiederherstellung Migration `20261217100000` anwenden (legt den Trigger an, wenn er fehlt). Das ist Teil der Probe. |
+| W3 | Ein Schema-Dump enthält keine Objekte in `auth` und `storage`. Der Trigger `on_auth_user_created` auf `auth.users` und die Policies `materials_*` auf `storage.objects` fehlen nach jeder Wiederherstellung; Registrierungen erzeugen dann keine Profile, Uploads sind verboten. Die offizielle Anleitung verlangt, sie getrennt wiederherzustellen. | Das Skript erzeugt sie aus den im Manifest gesicherten Definitionen (nur die im Ziel fehlenden) und prüft sie anschließend gegen die Quelle. |
 | W4 | Storage-**Dateien** liegen nicht in der Datenbank. Ein DB-Dump stellt nur Metadaten wieder her. In der CI nachgewiesen: Die Zeilen in `storage.objects` sind nach dem Restore identisch, die Storage-API listet sie aber nicht und hat keine Dateien dazu. | Der Bucket `materials` ist derzeit leer. Sobald er Dateien enthält, ist eine eigene Sicherung nötig (Storage-API/S3, `rclone`). |
-| W5 | Vault-Secrets sind mit einem projektspezifischen Schlüssel verschlüsselt und in einem anderen Projekt nicht entschlüsselbar. | Die Probe zählt `vault.secrets`. Werden Secrets genutzt, müssen sie getrennt dokumentiert und bei einem Desaster neu gesetzt werden. |
+| W5 | Vault-Secrets sind mit einem projektspezifischen Schlüssel verschlüsselt und in einem anderen Projekt nicht entschlüsselbar; `vault.secrets` ist für `postgres` nicht beschreibbar und deshalb ausgeschlossen. | Enthält `vault.secrets` Zeilen, ist die Abnahme blockiert (W8). Werden Secrets genutzt: getrennt dokumentieren, Root Key nach offizieller Anleitung übertragen oder Secrets neu setzen. |
 | W6 | Nicht in der Datenbank: Auth-Einstellungen (Provider, SMTP, Redirect-URLs, Passwortregeln), JWT-Secret und API-Keys. | Werte aus Phase 1 dokumentieren. Bei Wiederherstellung in ein neues Projekt neue Keys verwenden, das Frontend neu bauen. Alle Sessions werden ungültig, Passwörter bleiben gültig. |
-| W8 | Ein Daten-Dump der Supabase-CLI enthält interne, von Supabase verwaltete Tabellen (z. B. `storage.buckets_vectors`). Beim Einspielen bricht der Restore mit `permission denied` ab. In der CI nachgewiesen. | Solche Tabellen werden ermittelt (fehlendes INSERT-Recht für `postgres`) und vom Daten-Dump ausgeschlossen. Enthält eine davon Zeilen, gibt es eine Warnung. |
-| W7 | Das Verfahren war nie getestet. | Die CI testet jetzt bei jedem Push Dump → Löschen → Wiederherstellen → Migrationen → **Anmeldung mit den ursprünglichen Passwörtern** → RLS (Job `staging-e2e`, `restore-rehearsal.sh selftest`). |
+| W8 | Ein Daten-Dump der Supabase-CLI enthält interne, von Supabase verwaltete Tabellen (z. B. `storage.buckets_vectors`). Beim Einspielen bricht der Restore mit `permission denied` ab. In der CI nachgewiesen. | Solche Tabellen werden ermittelt (fehlendes INSERT-Recht für `postgres`) und vom Daten-Dump ausgeschlossen. **Die Abnahme wird blockiert**, wenn eine davon Zeilen enthält oder nicht lesbar ist. Ausnahme: Buchführungstabellen der Dienste (`auth.schema_migrations`, `storage.migrations`); ihr Inhalt wird über den Versionsvergleich geprüft (Ziel ⊇ Quelle). |
+| W7 | Das Verfahren war nie getestet. | Die CI testet jetzt bei jedem Push Manifest → Dump → Löschen → Vorprüfung → Wiederherstellen → Abnahme-Gate → Migrationen (Idempotenz) → **Anmeldung mit den ursprünglichen Passwörtern** → RLS (Job `staging-e2e`, `restore-rehearsal.sh selftest`). |
+
+**Abgleich mit der offiziellen Supabase-Anleitung** ([Backup and restore using the CLI](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore), Stand 2026-12-18):
+
+| Schritt laut Anleitung | Umsetzung hier | Bewertung |
+|---|---|---|
+| `db dump --role-only`, Schema-Dump, `--data-only --use-copy -x storage.buckets_vectors -x storage.vector_indexes` | Gleich. Die `-x`-Liste wird nicht fest verdrahtet, sondern aus dem Manifest ermittelt (alle Tabellen in Dienst-Schemas ohne INSERT-Recht für `postgres`); sie enthält die beiden offiziellen Tabellen. | strenger: neue verwaltete Tabellen späterer Supabase-Versionen werden automatisch erkannt |
+| `psql --single-transaction -v ON_ERROR_STOP=1 -f roles.sql -f schema.sql -c 'SET session_replication_role = replica' -f data.sql` | Gleich (als ein Datenstrom in einer Transaktion). | gleich |
+| Trigger und Policies auf `auth`/`storage` getrennt wiederherstellen (`supabase db diff`) | Aus dem Manifest erzeugt (`compare-manifests.mjs --missing-defs`), danach gegen die Quelle geprüft. | automatisiert und geprüft |
+| Default Privileges des Ziels gelten für wiederhergestellte Objekte | Vor dem Restore entzieht das Skript die Supabase-Standardrechte für `anon`, `authenticated`, `service_role` in `public`. Danach muss jede Tabellen-ACL exakt der Quelle entsprechen. | Abweichung = Blockade |
+| Bei Rechtefehlern `ALTER … OWNER TO "supabase_admin"` auskommentieren; Zeile mit `cli_login_postgres` entfernen | In der Probe nicht aufgetreten (CI). Tritt es bei Produktionsdaten auf, bricht der Restore ab (`ON_ERROR_STOP`); erst dann Dump nach Anleitung anpassen, Änderung im Protokoll festhalten. | dokumentiert, nicht vorweggenommen |
+| Eigene LOGIN-Rollen: Passwörter neu setzen | Das Projekt hat keine eigenen LOGIN-Rollen (Manifest/`roles.sql` prüfen). | entfällt derzeit |
+| Vault Root Key separat übertragen | `vault.secrets` blockiert die Abnahme, wenn nicht leer (W5). | strenger |
+| Nur Storage-Metadaten werden kopiert; Dateien per Skript | W4; Bucket derzeit leer. | gleich |
+| Webhooks, Extensions, Realtime-Publikationen, Auth-Einstellungen, API-Keys neu einrichten | W6; Extensions werden im Manifest verglichen (fehlende = Blockade). | teilweise geprüft |
+| Optional: Migrationshistorie `supabase_migrations` | Kein Bestandteil des Projekts (Migrationen werden per `psql` angewendet). | entfällt |
+| **Prüfung nach dem Restore** | Die Anleitung enthält keine. Hier: Manifestvergleich vor/nach, siehe unten. | ergänzt |
+
+**Abnahme-Gate** (`scripts/staging/compare-manifests.mjs`, Ergebnis `RESTORE ACCEPTED` nur ohne Blockade):
+
+| Prüfung | Regel |
+|---|---|
+| Zieldatenbank vor dem Restore | leer (`public` ohne Tabellen), `postgres` darf in `public` anlegen und `session_replication_role` setzen, gleiche PostgreSQL-Hauptversion, Dienst-Schemas (`auth.schema_migrations`, `storage.migrations`) **mindestens** auf dem Stand der Quelle, sonst Abbruch vor dem Einspielen |
+| Ausgeschlossene Tabellen | 0 Zeilen; nicht lesbar = Blockade; Buchführung nur über Versionsvergleich |
+| Tabelleninhalte | Zeilenzahl und Inhalts-Prüfsumme je Tabelle identisch (`public`, `migration_admin`, relevante Spalten von `auth.users`, `auth.identities`, `auth.mfa_factors`, `storage.buckets`, `storage.objects`); Zeilenzahl der übrigen `auth`-/`storage`-Tabellen identisch; abweichende Spaltenmenge = Blockade (nicht zuverlässig prüfbar) |
+| Benutzer-IDs | Prüfsumme der ID-Menge je Tabelle (`profiles.id`, `*.user_id`, `auth.users.id`, `auth.identities.user_id`, `storage.objects.owner_id`) identisch |
+| Objekte | RLS-Flags, Policies (inkl. `auth`/`storage`), benutzerdefinierte Trigger (inkl. `on_auth_user_created`), Funktionen inkl. `SECURITY DEFINER`/`search_path`/`EXECUTE`, Tabellen- und Schema-Rechte, Eigentümer, Default Privileges identisch |
+| Zusätzliches im Ziel | in eigenen Schemas Blockade; neuere Dienst-Objekte in `auth`/`storage` nur Hinweis |
+| SQL-Fehler | jeder Fehler bricht ab (`ON_ERROR_STOP`, `set -euo pipefail`); das Skript prüft das vorab mit einer absichtlich fehlerhaften Anweisung |
+| Migrationen erneut anwenden | danach erneuter Manifestvergleich: nichts darf sich ändern (Idempotenz) |
 
 **Ablauf der Probe mit Produktionsdaten** 🔒 (Freigabe nötig, weil echte personenbezogene Daten auf den Staging-Stack kommen):
 
 ```bash
 # 1. Entschlüsseln in ein RAM-Verzeichnis außerhalb des Repos
 D=/dev/shm/s2p-restore && mkdir -m 700 -p $D && age -d -i <key> /srv/backup/s2p/<datum>/s2p-<datum>.tar.age | tar -xf - -C $D
-(cd $D && sha256sum -c SHA256SUMS)
-# 2. Frischer lokaler Stack, Wiederherstellung, Bericht (nur Zahlen, keine Personendaten)
-scripts/staging/restore-rehearsal.sh from-files $D
+# 2. Frischer lokaler Stack, Prüfsummen, Vorprüfung, Wiederherstellung, Abnahme-Gate
+scripts/staging/restore-rehearsal.sh from-files $D      # Exit-Code ≠ 0 = nicht abgenommen
 ```
 
-Abnahmekriterien (Soll laut Bestand vom 2026-12-17):
+Zusätzlich zum Gate fachlicher Abgleich mit dem bekannten Bestand (aus `$D/manifest.txt`, z. B. `grep -E '^(table|ids)\|public' $D/manifest.txt`):
 
-| Prüfung | Soll |
+| Prüfung | Soll laut Bestand vom 2026-12-17 |
 |---|---|
 | `public.profiles` / `sessions` / `subjects` / `todos` / `mocks` / `weekly_reviews` / `error_log` / `ai_chat_messages` | 11 / 45 / 42 / 8 / 3 / 1 / 0 / 0 (Summe 110) |
-| `auth.users` | 4, davon 4 anonym, 0 mit E-Mail |
-| Profile ohne Auth-Konto (Legacy) | 7 |
-| `storage.buckets` `materials` | privat; `storage.objects` 0 |
-| `vault.secrets` | Anzahl notieren, siehe W5 |
-| `full.dump` | `pg_restore --list full.dump` ohne Fehler (Format und Version lesbar) |
+| `auth.users` | 4 (alle anonym, 0 mit E-Mail) |
+| `storage.buckets` / `storage.objects` | 1 (`materials`, privat) / 0 |
+| ausgeschlossene Tabellen | 0 Zeilen außer Buchführung, sonst Gate blockiert |
 
 Danach auf derselben Kopie (Generalprobe der Phasen 2–7):
 ```bash
 for f in supabase/migrations/20261217*.sql; do docker exec -i supabase_db_s2p-staging psql -U postgres -v ON_ERROR_STOP=1 --single-transaction < $f; done
-docker exec -i supabase_db_s2p-staging psql -U postgres -c "select count(*) from pg_trigger where tgname='on_auth_user_created'"   # 1 (W3)
 # Phase 4–7 mit denselben SQL-Befehlen wie unten, gegen supabase_db_s2p-staging statt $PSQL
 ```
 Abschluss: `scripts/staging/staging.sh destroy` (löscht die Volumes), `shred -u $D/*; rmdir $D`. Ergebnis mit Datum im Freigabeprotokoll festhalten.
