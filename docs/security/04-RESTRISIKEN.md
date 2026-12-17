@@ -1,0 +1,22 @@
+# Verbleibende Risiken
+
+| # | Risiko | Bewertung | Empfehlung / Status |
+|---|---|---|---|
+| R1 | Vollständiger Supabase-Restore (Auth, Vault, Rechte, Storage) wurde nie getestet; nur die 8 Anwendungstabellen. | hoch | Vor Phase 7 des Runbooks einen Restore in ein separates Projekt üben. |
+| R2 | Das Produktionsschema war nie versioniert; Tests laufen gegen ein aus dem Code **rekonstruiertes** Schema. | mittel | Migrationen haben Preflight-Prüfungen. Vor der Anwendung `scripts/db/inspect-schema.sql` ausführen und vergleichen; Generalprobe mit Restore auf dem Dell (Runbook Phase 0). |
+| R3 | Historischer Zugriff ist nicht ausschließbar. Solange RLS aus war, konnte jeder mit dem Anon-Key alle Tabellen lesen **und ändern**. Die PIN für „Ali“ steht im öffentlichen Git-Verlauf und im ausgelieferten Bundle. | hoch | Eigentümer prüfen ihre Daten auf Plausibilität. Supabase-API-Logs (begrenzte Aufbewahrung) sichten. Die alte PIN gilt als öffentlich; sie hat nach der Umstellung keine Funktion mehr. Git-Historie nicht umschreiben (würde nichts zurückholen), aber Hinweis im README. |
+| R4 | Alte Deployments (Vercel, GitHub Pages) liefern weiter das Legacy-Frontend inkl. PIN aus. Gegen die neue Datenbank sind sie funktionslos, verwirren aber Nutzer. | mittel | Nach Freigabe abschalten (Runbook Phase 9). |
+| R5 | Access-/Refresh-Token liegen in `localStorage` (ADR 0008); eine XSS-Lücke würde Token-Diebstahl erlauben. | mittel | Zentrales Escaping, Render-Regressionstest, CSP ohne Inline-Skripte. CSP startet als Report-Only und muss nach dem Browser-Test scharf geschaltet werden. |
+| R6 | `style-src 'unsafe-inline'` bleibt nötig (zahlreiche Inline-`style`-Attribute in den Templates). | niedrig | Farben und IDs werden validiert. Langfristig auf Klassen umstellen. |
+| R7 | Drittanbieter-Skripte von cdn.jsdelivr.net (ical.js, Chart.js, Lucide) und Google Fonts. | niedrig–mittel | SRI ist gesetzt. Google Fonts überträgt IP-Adressen an Google (DSGVO). Empfehlung: Bibliotheken über npm bündeln und Schriften selbst hosten, dann CSP auf `'self'` reduzieren. |
+| R8 | Die private ICS-URL (enthält ein Zugriffstoken) liegt in `profiles.settings.__appData.schedulePrefs` in der Cloud. | mittel | Durch RLS geschützt. Optional nur lokal speichern oder verschlüsseln. |
+| R9 | Mock-PDFs werden als Base64 in `profiles.settings` (JSONB) gespeichert: große Zeilen, und jeder Profil-Update überträgt sie erneut. | niedrig (Sicherheit) / mittel (Betrieb) | Auf den Storage-Bucket umstellen, wie bei Fach-PDFs. |
+| R10 | PGlite ist nicht Supabase: Rollenattribute, Besitzverhältnisse in `auth`/`storage` und PostgREST-Verhalten können abweichen. | mittel | Generalprobe auf einer Restore-Instanz. Nach Phase 2 RLS mit zwei echten Testkonten gegen die API prüfen (z. B. curl mit zwei Access-Tokens). |
+| R11 | Der Docker-Smoke-Test und ein End-to-End-Browsertest konnten in dieser Umgebung nicht laufen (kein Docker auf dem Mac). | mittel | `scripts/docker-smoke-test.sh` auf dem Dell oder in CI ausführen. Browser-Rundgang laut DEPLOYMENT.md. |
+| R12 | Rate Limits der API sind In-Memory: Neustart setzt sie zurück, nur für eine Instanz geeignet. | niedrig | Für den Einzelbetrieb ausreichend; zusätzlich greift nginx `limit_req`. |
+| R13 | Lokale Offline-Daten bleiben nach dem Logout auf dem Gerät (Offline-First). Legacy-Daten liegen unverschlüsselt in `localStorage`. | niedrig–mittel | „Gerät zurücksetzen“ löscht alles. Auf geteilten Geräten empfehlen. |
+| R14 | Das Löschen eines Auth-Kontos löscht nach der Validierung kaskadierend alle Anwendungsdaten. | bewusst | DSGVO-konform. Dashboard-Löschungen nur nach Backup. |
+| R15 | Das Standard-SMTP von Supabase ist stark limitiert (Bestätigungs- und Reset-Mails). | mittel (Verfügbarkeit) | Eigenen SMTP konfigurieren (Runbook Phase 1). |
+| R16 | Die Ansicht „Materialien“ mit dem Lernassistenten ist nicht geroutet (Produktentscheidung `ba06859`). | – | Code ist gehärtet und getestet. Re-Aktivierung separat entscheiden. |
+| R17 | Der Assistent erkennt „Schwächen“ nicht als Schwächen-Intent; nur „schwach“ wird erkannt. Das Verhalten bestand schon vorher und wurde bewusst unverändert übernommen. | niedrig | Optionaler Fix: `schwäch` in die Regex aufnehmen. |
+| R18 | Die Migration `20260519_materials_storage_bucket.sql` legt Policies ohne `IF NOT EXISTS` an und ist nicht idempotent. | niedrig | Ist in Produktion bereits angewendet; nicht erneut ausführen. |
