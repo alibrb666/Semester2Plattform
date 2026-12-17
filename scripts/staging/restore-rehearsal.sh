@@ -59,6 +59,22 @@ order by 1;
 SQL
 }
 
+# Supabase-managed tables the restoring role (postgres) may not write, e.g. storage.buckets_vectors.
+# They are excluded from the data dump; a non-empty one is reported, never silently dropped.
+NOT_RESTORABLE_SQL="select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+ where c.relkind in ('r','p') and n.nspname in ('auth','storage','realtime','supabase_functions','vault','graphql','extensions','net','pgsodium')
+   and not has_table_privilege('postgres', c.oid, 'INSERT') order by 1"
+
+not_restorable() { psql_db -tA -c "$NOT_RESTORABLE_SQL" | paste -sd, -; }
+
+warn_nonempty() { # comma list
+  local t n
+  for t in ${1//,/ }; do
+    n=$(psql_db -tA -c "select count(*) from $t" 2>/dev/null || echo "?")
+    if [ "$n" != "0" ]; then echo "  WARN $t has $n rows and is NOT part of the data dump (managed table)"; fi
+  done
+}
+
 reapply_migrations() {
   for f in supabase/migrations/20261217*.sql; do
     echo "== re-apply $(basename "$f")"
@@ -81,7 +97,11 @@ case "${1:-}" in
     echo "== dump (local stack)"
     sb db dump --role-only -f "$work/roles.sql"
     sb db dump -f "$work/schema.sql"
-    sb db dump --data-only --use-copy -f "$work/data.sql"
+    excl=$(not_restorable)
+    echo "  excluded managed tables: ${excl:-none}"
+    warn_nonempty "$excl" | tee "$work/warnings.txt"
+    if [ -n "$excl" ]; then sb db dump --data-only --use-copy -x "$excl" -f "$work/data.sql"
+    else sb db dump --data-only --use-copy -f "$work/data.sql"; fi
     echo "== wipe and start a fresh stack"; fresh_stack
     restore_files "$work"
     reapply_migrations

@@ -21,7 +21,10 @@ SB="npx --yes supabase@3.7.0"
 # a) Supabase-Format (Rollen, Schema, Daten inkl. auth.users/identities und storage-Metadaten)
 $SB db dump --remote="$PROD_DB_URL" --role-only -f roles.sql
 $SB db dump --remote="$PROD_DB_URL"             -f schema.sql
-$SB db dump --remote="$PROD_DB_URL" --data-only --use-copy -f data.sql
+# Von Supabase verwaltete Tabellen, die beim Einspielen nicht beschreibbar sind (z. B. storage.buckets_vectors), ausschließen (W8)
+EXCL=$(psql "$PROD_DB_URL" -tA -c "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname in ('auth','storage','realtime','supabase_functions','vault','graphql','extensions','net','pgsodium') and not has_table_privilege('postgres', c.oid, 'INSERT')" | paste -sd, -)
+for t in ${EXCL//,/ }; do psql "$PROD_DB_URL" -tAc "select '$t', count(*) from $t"; done   # erwartet: jeweils 0
+$SB db dump --remote="$PROD_DB_URL" --data-only --use-copy ${EXCL:+-x "$EXCL"} -f data.sql
 # b) klassischer Gesamt-Dump als zweite, unabhängige Kopie
 pg_dump "$PROD_DB_URL" -Fc --no-owner -f full.dump
 # Prüfsummen, dann verschlüsseln und Klartext löschen
@@ -46,6 +49,7 @@ Die Dumps enthalten personenbezogene Daten und Passwort-Hashes. Sie dürfen nie 
 | W4 | Storage-**Dateien** liegen nicht in der Datenbank. Ein DB-Dump stellt nur Metadaten wieder her. | Der Bucket `materials` ist derzeit leer. Sobald er Dateien enthält, ist eine eigene Sicherung nötig (Storage-API/S3, `rclone`). |
 | W5 | Vault-Secrets sind mit einem projektspezifischen Schlüssel verschlüsselt und in einem anderen Projekt nicht entschlüsselbar. | Die Probe zählt `vault.secrets`. Werden Secrets genutzt, müssen sie getrennt dokumentiert und bei einem Desaster neu gesetzt werden. |
 | W6 | Nicht in der Datenbank: Auth-Einstellungen (Provider, SMTP, Redirect-URLs, Passwortregeln), JWT-Secret und API-Keys. | Werte aus Phase 1 dokumentieren. Bei Wiederherstellung in ein neues Projekt neue Keys verwenden, das Frontend neu bauen. Alle Sessions werden ungültig, Passwörter bleiben gültig. |
+| W8 | Ein Daten-Dump der Supabase-CLI enthält interne, von Supabase verwaltete Tabellen (z. B. `storage.buckets_vectors`). Beim Einspielen bricht der Restore mit `permission denied` ab. In der CI nachgewiesen. | Solche Tabellen werden ermittelt (fehlendes INSERT-Recht für `postgres`) und vom Daten-Dump ausgeschlossen. Enthält eine davon Zeilen, gibt es eine Warnung. |
 | W7 | Das Verfahren war nie getestet. | Die CI testet jetzt bei jedem Push Dump → Löschen → Wiederherstellen → Migrationen → **Anmeldung mit den ursprünglichen Passwörtern** → RLS (Job `staging-e2e`, `restore-rehearsal.sh selftest`). |
 
 **Ablauf der Probe mit Produktionsdaten** 🔒 (Freigabe nötig, weil echte personenbezogene Daten auf den Staging-Stack kommen):
