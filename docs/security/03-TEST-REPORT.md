@@ -31,7 +31,7 @@ DB-Tests laufen gegen PGlite 0.3.16 (PostgreSQL 17.5) mit Supabase-Stub (Rollen,
 | `node scripts/button-audit.mjs` | ✅ BUTTON AUDIT OK |
 | API lokal gestartet | ✅ `/healthz` 200, unauthentifiziert 401 |
 | YAML (Compose, CI) | ✅ geparst |
-| `scripts/docker-smoke-test.sh` | ⏳ **nicht ausgeführt**: kein Docker auf dem Entwicklungsrechner. Läuft in CI (`docker-smoke`) bzw. auf dem Dell (R11). Prüft Health, SPA-Fallback, CSP/Security-Header, Caching, Source Maps, Dotfiles, API via Nginx (405/401), kein `/api/ai`, keine Query-Strings im Log, Non-Root, kein Node im Web-Image. |
+| `scripts/docker-smoke-test.sh` | ✅ in GitHub Actions (Ubuntu 26.04, PR #1): 19/19 Prüfungen bestanden. Geprüft wurden Health, SPA-Fallback, CSP und Security-Header, Caching, Source Maps, Dotfiles, API via Nginx (405/401), kein `/api/ai`, keine Query-Strings im Log, API ohne veröffentlichten Port, Non-Root, kein Node im Web-Image. Der erste Lauf scheiterte an nicht beschreibbaren tmpfs-Mounts für Nginx (UID 101); das ist behoben. |
 | Migrationen gegen Produktion | 🔒 **nicht ausgeführt** (freigabepflichtig) |
 | Manueller Browser-Rundgang | ⏳ offen, Checkliste in DEPLOYMENT.md („CSP scharf schalten“) |
 
