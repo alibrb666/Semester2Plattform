@@ -8,7 +8,10 @@ const COLOR_MAP = {
   'var(--subject-prog)': '#06B6D4',
   'var(--subject-kbs)':  '#F59E0B'
 };
-function resolveColor(c) { return COLOR_MAP[c] || c || '#8B5CF6'; }
+function resolveColor(c) {
+  const v = COLOR_MAP[c] || c;
+  return /^#[0-9a-f]{6}$/i.test(String(v || '')) ? v : '#8B5CF6';
+}
 
 const QUEUE_KEY = 'learn.sync_queue';
 const DEAD_LETTER_KEY = 'learn.sync_deadletter';
@@ -275,14 +278,20 @@ function rowToMock(r) {
   };
 }
 
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const SLUG_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+// Values from the database are treated as untrusted: colours and slugs end up in
+// style attributes / CSS custom-property names.
 function rowToSubject(r) {
-  const slug = r.slug || r.id;
+  const slug = String(r.slug || r.id || '');
+  const colorHex = HEX_COLOR_RE.test(String(r.color_hex || '')) ? r.color_hex : null;
   return {
     id: slug,
     name: r.name || '',
-    colorHex: r.color_hex || null,
+    colorHex,
     examDate: r.exam_date || null,
-    color: r.color_hex ? r.color_hex : `var(--subject-${slug})`
+    color: colorHex || `var(--subject-${SLUG_RE.test(slug) ? slug : 'none'})`
   };
 }
 
