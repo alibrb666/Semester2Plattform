@@ -1,0 +1,80 @@
+# Semester2Plattform – production stack for the Docker host (Ubuntu 24.04).
+# Isolated compose project and networks: does NOT touch the Nexus PostgreSQL stack.
+#   cp .env.example .env   # fill in values
+#   docker compose up -d --build
+#   docker compose --profile tunnel up -d   # additionally start Cloudflare Tunnel
+name: semester2plattform
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  web:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:?set VITE_SUPABASE_URL in .env}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:?set VITE_SUPABASE_ANON_KEY in .env}
+    image: semester2plattform-web:${APP_VERSION:-local}
+    environment:
+      SUPABASE_URL: ${VITE_SUPABASE_URL}
+      SUPABASE_WS_URL: ${SUPABASE_WS_URL:-}
+      CSP_HEADER: ${CSP_HEADER:-Content-Security-Policy-Report-Only}
+      TRUSTED_PROXY_CIDR: ${TRUSTED_PROXY_CIDR:-172.16.0.0/12}
+      NGINX_ENVSUBST_FILTER: "^(SUPABASE_URL|SUPABASE_WS_URL|CSP_HEADER|TRUSTED_PROXY_CIDR)$"
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"   # only reachable locally / via the tunnel
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [edge, app]
+    mem_limit: 128m
+
+  api:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    image: semester2plattform-api:${APP_VERSION:-local}
+    environment:
+      SUPABASE_URL: ${VITE_SUPABASE_URL}
+      SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
+      ICS_ALLOWED_HOSTS: ${ICS_ALLOWED_HOSTS:-}
+      ICS_MAX_BYTES: ${ICS_MAX_BYTES:-5242880}
+      ICS_TIMEOUT_MS: ${ICS_TIMEOUT_MS:-10000}
+      ICS_RATE_PER_USER_PER_MIN: ${ICS_RATE_PER_USER_PER_MIN:-6}
+      TRUST_PROXY_HEADER: x-real-ip
+    tmpfs: [/tmp]
+    networks: [app]        # no published port; egress needed for Supabase + calendar hosts
+    mem_limit: 128m
+    pids_limit: 64
+
+  cloudflared:
+    <<: *hardening
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2026.12.2
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN for the tunnel profile}
+    depends_on:
+      web:
+        condition: service_healthy
+    networks: [edge]
+    # Configure the public hostname in Cloudflare Zero Trust -> service http://web:8080
+
+# Network names are prefixed with the compose project name (semester2plattform_edge, …),
+# so a smoke-test project never collides with production or the Nexus stack.
+networks:
+  edge: {}
+  app: {}

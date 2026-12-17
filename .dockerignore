@@ -1,0 +1,24 @@
+# keep the build context minimal and free of secrets
+.git
+.github
+.idea
+.vscode
+.claude
+.vercel
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+docs
+tests
+supabase
+scripts
+*.log
+*.sql
+*.dump
+*.gz
+*.age
+*.gpg
+.DS_Store

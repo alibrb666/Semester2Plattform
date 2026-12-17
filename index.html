@@ -11,20 +11,7 @@
     <meta name="theme-color" content="#08090A" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%238B5CF6'/%3E%3Ctext x='50%25' y='54%25' font-family='Inter,sans-serif' font-size='34' font-weight='700' fill='white' text-anchor='middle' dominant-baseline='middle'%3E1%3C/text%3E%3C/svg%3E" />
 
-    <script>
-      // Theme bootstrap — runs BEFORE paint to prevent flash.
-      (function () {
-        try {
-          const uid = localStorage.getItem("learn.user_id");
-          const raw = (uid && localStorage.getItem("learn.v1:" + uid)) || localStorage.getItem("learn.v1");
-          const stored = raw ? JSON.parse(raw) : null;
-          const theme = stored?.settings?.theme || "dark";
-          document.documentElement.setAttribute("data-theme", theme);
-          const collapsed = !!stored?.settings?.sidebarCollapsed;
-          if (collapsed) document.documentElement.dataset.sidebar = "collapsed";
-        } catch (_) {}
-      })();
-    </script>
+    <script src="/theme-boot.js"></script>
 
     <link
       rel="preconnect"
@@ -219,43 +206,13 @@
     </div>
 
     <!-- Name screen (shown on first visit) -->
-    <div id="name-screen" hidden>
-      <div class="name-card">
-        <div class="auth-logo">
-          <span class="brand-mark">1.0</span>
-        </div>
-        <h1 class="auth-title">Willkommen</h1>
-        <p class="auth-sub">Deine Lernplattform für die Klausurvorbereitung.</p>
-        <div class="field">
-          <label for="input-name">Username</label>
-          <input class="input" id="input-name" type="text"
-            placeholder="z.B. Ali" maxlength="30"
-            autocomplete="off" autocapitalize="off" spellcheck="false" />
-        </div>
-        <div class="auth-error" id="auth-error" hidden></div>
-        <button class="btn btn-primary" id="btn-start"
-          style="width:100%;padding:12px;font-size:15px;margin-top:8px">
-          Öffnen
-        </button>
-        <p style="font-size:12px;color:var(--text-disabled);text-align:center;margin-top:16px">
-          Daten werden exakt nach Username getrennt. Ali und ali sind unterschiedliche Profile.
-        </p>
-      </div>
-    </div>
+    <!-- Sign-in screen, rendered by js/authScreen.js -->
+    <div id="name-screen" hidden></div>
 
     <!-- App first: Chart/ical/lucide are optional at boot; defer order would block the module until all CDN scripts finish. -->
     <script type="module" src="js/app.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/ical.js@1.5.0/build/ical.min.js" defer></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
-    <script src="https://cdn.jsdelivr.net/npm/lucide@0.453.0/dist/umd/lucide.min.js" defer></script>
-    <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" defer></script>
-    <script>
-      window.addEventListener('load', () => {
-        if (window.pdfjsLib) {
-          window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-            'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
-        }
-      });
-    </script>
+    <script src="https://cdn.jsdelivr.net/npm/ical.js@1.5.0/build/ical.min.js" integrity="sha384-6SU9o/kopjziIukGhxSpfo75dojAj0O1JWZ+Z/2FdC6rLs6pJvDmRntnUdMS7ht2" crossorigin="anonymous" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" integrity="sha384-JUh163oCRItcbPme8pYnROHQMC6fNKTBWtRG3I3I0erJkzNgL7uxKlNwcrcFKeqF" crossorigin="anonymous" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/lucide@0.453.0/dist/umd/lucide.min.js" integrity="sha384-0v3Wh0ZtiQBYCYywQoeMDA5mAw5Z01p0lhorqy0BlwFrcN6u3lmN7K0U/e1uezmr" crossorigin="anonymous" defer></script>
   </body>
 </html>
