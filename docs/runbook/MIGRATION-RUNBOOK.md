@@ -1,6 +1,6 @@
 # Migration Runbook – Datenbank & Identitäten
 
-> Jeder Schritt, der die **Produktionsdatenbank** oder das **Supabase-Projekt** verändert, ist mit 🔒 markiert und braucht eine **separate, schriftliche Freigabe** des Betreibers. Dieses Runbook wurde bisher nur gegen die rekonstruierte Test-Datenbank (PGlite, PostgreSQL 17.5) ausgeführt, nicht gegen Produktion.
+> Jeder Schritt, der die **Produktionsdatenbank** oder das **Supabase-Projekt** verändert, ist mit 🔒 markiert und braucht eine **separate, schriftliche Freigabe** des Betreibers. Dieses Runbook wurde bisher gegen die rekonstruierte Test-Datenbank (PGlite, PostgreSQL 17.5) und in der CI gegen einen lokalen Supabase-Stack (Staging) ausgeführt, nicht gegen Produktion.
 
 Variablen: `PROD_DB_URL` = Session-Pooler- oder Direct-Connection-String des Supabase-Projekts (Rolle `postgres`), nur in der Shell setzen, nie committen.
 
@@ -10,26 +10,77 @@ export PSQL="psql $PROD_DB_URL -v ON_ERROR_STOP=1"
 
 ---
 
-## Phase 0 – Vorbereitung (nur lesend)
+## Phase 0 – Vorbereitung (Produktion nur lesend)
 
-1. **Frisches Backup** (zusätzlich zum vorhandenen, verschlüsselt ablegen):
-   ```bash
-   pg_dump "$PROD_DB_URL" -Fc --no-owner -n public -n storage -f s2p-pre-migration-$(date +%F).dump
-   pg_dump "$PROD_DB_URL" -Fc --data-only -t auth.users -f s2p-auth-users-$(date +%F).dump
-   age -r <public-key> -o s2p-pre-migration.dump.age s2p-pre-migration-*.dump && shred -u s2p-pre-migration-*.dump
-   ```
-   Hinweis: Ein vollständiger Supabase-Restore (Auth, Vault, Rechte) wurde nie getestet – siehe Restrisiken R1.
-2. **Schema-Abgleich**: `$PSQL -f scripts/db/inspect-schema.sql > inspect-before.txt` und mit `supabase/tests/fixtures/baseline_schema.sql` vergleichen. Abweichende Spaltentypen bei `id`/`user_id` → **Stopp**, Fixture anpassen, Tests erneut laufen lassen. Die Ausgabe enthält die Definition von `handle_new_user()` – für den Rollback aufbewahren.
-3. **Generalprobe auf dem Dell (empfohlen)**: isolierter `postgres:17`-Container mit eigenem Port/Netz (nicht die Nexus-Instanz):
-   ```bash
-   docker run -d --name s2p-rehearsal --network none -e POSTGRES_PASSWORD=$(openssl rand -hex 16) postgres:17
-   docker exec -i s2p-rehearsal psql -U postgres -v ON_ERROR_STOP=1 < supabase/tests/fixtures/supabase_stub.sql
-   # Auth-Konten OHNE E-Mail-Adressen übernehmen (nur id + is_anonymous):
-   $PSQL -c "\copy (select id, is_anonymous from auth.users) to 'auth-ids.csv' csv"
-   docker exec -i s2p-rehearsal psql -U postgres -c "\copy auth.users (id, is_anonymous) from stdin csv" < auth-ids.csv
-   pg_restore -U postgres --no-owner -n public … (Restore der Anwendungstabellen wie beim bisherigen Restore-Test)
-   # danach Phase 2–5 gegen den Container ausführen; anschließend: docker rm -f s2p-rehearsal; shred -u auth-ids.csv
-   ```
+### 0.1 Backup (lesend)
+Zusätzlich zum vorhandenen verschlüsselten Dump entstehen zwei Sicherungen. Beide werden nur lesend erstellt und vor dem Ablegen verschlüsselt. Ablage ausschließlich **außerhalb des Repositorys**, z. B. unter `/srv/backup/s2p/`.
+
+```bash
+B=/srv/backup/s2p/$(date +%F) && mkdir -p "$B" && chmod 700 "$B" && cd "$B"
+SB="npx --yes supabase@3.7.0"
+# a) Supabase-Format (Rollen, Schema, Daten inkl. auth.users/identities und storage-Metadaten)
+$SB db dump --remote="$PROD_DB_URL" --role-only -f roles.sql
+$SB db dump --remote="$PROD_DB_URL"             -f schema.sql
+$SB db dump --remote="$PROD_DB_URL" --data-only --use-copy -f data.sql
+# b) klassischer Gesamt-Dump als zweite, unabhängige Kopie
+pg_dump "$PROD_DB_URL" -Fc --no-owner -f full.dump
+# Prüfsummen, dann verschlüsseln und Klartext löschen
+sha256sum roles.sql schema.sql data.sql full.dump > SHA256SUMS
+tar -cf - roles.sql schema.sql data.sql full.dump SHA256SUMS | age -r <public-key> -o s2p-$(date +%F).tar.age
+shred -u roles.sql schema.sql data.sql full.dump
+```
+Die Dumps enthalten personenbezogene Daten und Passwort-Hashes. Sie dürfen nie ins Repository, in Tickets oder in die CI.
+
+### 0.2 Schema-Abgleich
+`$PSQL -f scripts/db/inspect-schema.sql > inspect-before.txt` und mit `supabase/tests/fixtures/baseline_schema.sql` vergleichen. Weichen die Spaltentypen bei `id` oder `user_id` ab: **Stopp**, Fixture anpassen, Tests erneut laufen lassen. Die Ausgabe enthält die Definition von `handle_new_user()`; für den Rollback aufbewahren.
+
+### 0.3 Vollständige Wiederherstellungsprobe inkl. Auth (auf dem Dell, isoliert)
+
+**Prüfergebnis zum bisherigen Stand dieses Runbooks:**
+
+| # | Befund | Konsequenz |
+|---|---|---|
+| W1 | Das Backup sicherte aus `auth` nur `auth.users`. Es fehlten `auth.identities` (ohne sie ist nach einer Wiederherstellung keine E-Mail-Anmeldung möglich), Rollen und Vault. | 0.1 sichert jetzt Rollen, Schema und alle Daten inkl. `auth`. |
+| W2 | Die Generalprobe lief gegen ein nacktes `postgres:17` mit Stub-Schema: kein echtes Auth, PostgREST oder Storage. Auth-Konten wurden nur als IDs übernommen, der Restore-Befehl war ein Platzhalter. | Die Probe läuft jetzt gegen einen echten, lokalen Supabase-Stack (Staging-Stack) mit definierten Abnahmekriterien. |
+| W3 | Ein Schema-Dump enthält keine Objekte in `auth`. Der Trigger `on_auth_user_created` auf `auth.users` fehlt nach jeder Wiederherstellung, und Registrierungen erzeugen dann keine Profile mehr. | Nach der Wiederherstellung Migration `20261217100000` anwenden (legt den Trigger an, wenn er fehlt). Das ist Teil der Probe. |
+| W4 | Storage-**Dateien** liegen nicht in der Datenbank. Ein DB-Dump stellt nur Metadaten wieder her. | Der Bucket `materials` ist derzeit leer. Sobald er Dateien enthält, ist eine eigene Sicherung nötig (Storage-API/S3, `rclone`). |
+| W5 | Vault-Secrets sind mit einem projektspezifischen Schlüssel verschlüsselt und in einem anderen Projekt nicht entschlüsselbar. | Die Probe zählt `vault.secrets`. Werden Secrets genutzt, müssen sie getrennt dokumentiert und bei einem Desaster neu gesetzt werden. |
+| W6 | Nicht in der Datenbank: Auth-Einstellungen (Provider, SMTP, Redirect-URLs, Passwortregeln), JWT-Secret und API-Keys. | Werte aus Phase 1 dokumentieren. Bei Wiederherstellung in ein neues Projekt neue Keys verwenden, das Frontend neu bauen. Alle Sessions werden ungültig, Passwörter bleiben gültig. |
+| W7 | Das Verfahren war nie getestet. | Die CI testet jetzt bei jedem Push Dump → Löschen → Wiederherstellen → Migrationen → **Anmeldung mit den ursprünglichen Passwörtern** → RLS (Job `staging-e2e`, `restore-rehearsal.sh selftest`). |
+
+**Ablauf der Probe mit Produktionsdaten** 🔒 (Freigabe nötig, weil echte personenbezogene Daten auf den Staging-Stack kommen):
+
+```bash
+# 1. Entschlüsseln in ein RAM-Verzeichnis außerhalb des Repos
+D=/dev/shm/s2p-restore && mkdir -m 700 -p $D && age -d -i <key> /srv/backup/s2p/<datum>/s2p-<datum>.tar.age | tar -xf - -C $D
+(cd $D && sha256sum -c SHA256SUMS)
+# 2. Frischer lokaler Stack, Wiederherstellung, Bericht (nur Zahlen, keine Personendaten)
+scripts/staging/restore-rehearsal.sh from-files $D
+```
+
+Abnahmekriterien (Soll laut Bestand vom 2026-12-17):
+
+| Prüfung | Soll |
+|---|---|
+| `public.profiles` / `sessions` / `subjects` / `todos` / `mocks` / `weekly_reviews` / `error_log` / `ai_chat_messages` | 11 / 45 / 42 / 8 / 3 / 1 / 0 / 0 (Summe 110) |
+| `auth.users` | 4, davon 4 anonym, 0 mit E-Mail |
+| Profile ohne Auth-Konto (Legacy) | 7 |
+| `storage.buckets` `materials` | privat; `storage.objects` 0 |
+| `vault.secrets` | Anzahl notieren, siehe W5 |
+| `full.dump` | `pg_restore --list full.dump` ohne Fehler (Format und Version lesbar) |
+
+Danach auf derselben Kopie (Generalprobe der Phasen 2–7):
+```bash
+for f in supabase/migrations/20261217*.sql; do docker exec -i supabase_db_s2p-staging psql -U postgres -v ON_ERROR_STOP=1 --single-transaction < $f; done
+docker exec -i supabase_db_s2p-staging psql -U postgres -c "select count(*) from pg_trigger where tgname='on_auth_user_created'"   # 1 (W3)
+# Phase 4–7 mit denselben SQL-Befehlen wie unten, gegen supabase_db_s2p-staging statt $PSQL
+```
+Abschluss: `scripts/staging/staging.sh destroy` (löscht die Volumes), `shred -u $D/*; rmdir $D`. Ergebnis mit Datum im Freigabeprotokoll festhalten.
+
+**Anmeldung mit echten Konten:** In Produktion gibt es derzeit keine Konten mit Passwort, deshalb kann die Anmeldung mit Produktionsdaten nicht geprüft werden. Sie ist durch den CI-Selbsttest mit synthetischen Konten belegt. Nach Phase 3, sobald echte Konten existieren, die Probe wiederholen und mit einem eigenen Konto über die GoTrue-API anmelden:
+`curl -s -X POST 'http://127.0.0.1:55321/auth/v1/token?grant_type=password' -H "apikey: <lokaler anon key>" -H 'Content-Type: application/json' -d @login.json`.
+
+**Nie:** einen Dump in die Nexus-PostgreSQL-Instanz oder direkt in das Produktionsprojekt einspielen. Die Staging-App startet auf einem Stack mit Produktionsdaten nicht (Sperrdatei `deploy/staging/.restored-production-data`).
 
 ## Phase 1 – Supabase-Projekteinstellungen 🔒
 
