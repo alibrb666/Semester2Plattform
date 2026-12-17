@@ -1,5 +1,5 @@
 import { State } from '../state.js';
-import { uuid, formatDuration, playSound, renderIcons, escapeHtml, subjectVar } from '../util.js';
+import { uuid, formatDuration, playSound, renderIcons, escapeHtml, subjectVar, getStreak as gs, sumDuration as sd } from '../util.js';
 import { Modal } from './modal.js';
 import { Toast } from './toast.js';
 import { launchConfetti } from './confetti.js';
@@ -487,7 +487,6 @@ export const SessionTracker = {
 
     const sessions2 = State.getSessions();
     const settings2 = State.getSettings();
-    const { getStreak: gs, sumDuration: sd } = await import('../util.js');
     const streak2     = gs(sessions2, settings2.dailyGoalMinutes);
     const totalHours2 = Math.round(sd(sessions2) / 3600 * 10) / 10;
     const prev        = State.getAchievements();

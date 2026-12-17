@@ -274,7 +274,7 @@ export function renderDashboard(container) {
       const sess = sessions.find(s => s.id === item.dataset.sessionId);
       if (!sess) return;
       const sub = subjects.find(s => s.id === sess.subjectId);
-      import('../components/modal.js').then(({ Modal }) => {
+      {
         Modal.open({
           title: sub?.name || 'Session',
           body: `
@@ -293,7 +293,7 @@ export function renderDashboard(container) {
           `
         });
         renderIcons(document.querySelector('.modal'));
-      });
+      }
     });
   });
 

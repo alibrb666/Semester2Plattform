@@ -1,3 +1,4 @@
+import { supabase } from './supabase.js';
 /**
  * ICS-Kalender-Sync (Google / Rapla) + lokaler Cache & Fach-Overrides.
  * Cache: localStorage learn.v1.scheduleCache
@@ -135,7 +136,6 @@ export async function fetchIcsText(url, { getAccessToken = defaultAccessToken, f
 }
 
 async function defaultAccessToken() {
-  const { supabase } = await import('./supabase.js');
   const { data } = await supabase.auth.getSession();
   return data?.session?.access_token || null;
 }
