@@ -28,10 +28,17 @@ services:
       SUPABASE_URL: ${VITE_SUPABASE_URL}
       SUPABASE_WS_URL: ${SUPABASE_WS_URL:-}
       CSP_HEADER: ${CSP_HEADER:-Content-Security-Policy-Report-Only}
-      TRUSTED_PROXY_CIDR: ${TRUSTED_PROXY_CIDR:-172.16.0.0/12}
-      NGINX_ENVSUBST_FILTER: "^(SUPABASE_URL|SUPABASE_WS_URL|CSP_HEADER|TRUSTED_PROXY_CIDR)$"
+      CSP_UPGRADE: ${CSP_UPGRADE-upgrade-insecure-requests}
+      # Only these addresses may set the client IP (validated at start, max /28).
+      # Default: the two network gateways (.1 of EDGE_SUBNET and APP_SUBNET). Both are the
+      # Docker host itself: connections from the central reverse proxy on the host arrive
+      # from one of them. Other containers cannot reach the loopback-bound port.
+      # See docs/deployment/DEPLOYMENT.md ("Client-IP / Trusted Proxy").
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-172.31.254.1 172.31.254.17}
+      REAL_IP_HEADER: ${REAL_IP_HEADER:-X-Real-IP}
+      NGINX_ENVSUBST_FILTER: "^(SUPABASE_URL|SUPABASE_WS_URL|CSP_HEADER|CSP_UPGRADE)$"
     ports:
-      - "127.0.0.1:${WEB_PORT:-8080}:8080"   # only reachable locally / via the tunnel
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8080"   # loopback only: reached via the central reverse proxy
     tmpfs:   # writable for the unprivileged nginx user (uid 101); root fs stays read-only
       - /tmp:mode=1777
       - /etc/nginx/conf.d:mode=1777
@@ -48,7 +55,9 @@ services:
       dockerfile: deploy/Dockerfile.api
     image: semester2plattform-api:${APP_VERSION:-local}
     environment:
-      SUPABASE_URL: ${VITE_SUPABASE_URL}
+      # API_SUPABASE_URL: only when the API must reach Supabase under another address
+      # than the browser (staging: local Supabase stack on its docker network).
+      SUPABASE_URL: ${API_SUPABASE_URL:-${VITE_SUPABASE_URL}}
       SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
       ICS_ALLOWED_HOSTS: ${ICS_ALLOWED_HOSTS:-}
       ICS_MAX_BYTES: ${ICS_MAX_BYTES:-5242880}
@@ -70,11 +79,23 @@ services:
     depends_on:
       web:
         condition: service_healthy
-    networks: [edge]
-    # Configure the public hostname in Cloudflare Zero Trust -> service http://web:8080
+    networks:
+      edge:
+        ipv4_address: ${CLOUDFLARED_IP:-172.31.254.2}
+    # Only if NO central proxy/tunnel exists. Public hostname -> service http://web:8080,
+    # and set TRUSTED_PROXIES=172.31.254.2 REAL_IP_HEADER=CF-Connecting-IP.
 
 # Network names are prefixed with the compose project name (semester2plattform_edge, …),
 # so a smoke-test project never collides with production or the Nexus stack.
+# Fixed, configurable subnets make the trusted proxy address predictable
+# (gateway = .1 of EDGE_SUBNET). Each compose project (production, staging, smoke test)
+# needs its own non-overlapping ranges; check free ranges with `docker network inspect`.
 networks:
-  edge: {}
-  app: {}
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:-172.31.254.0/28}
+  app:
+    ipam:
+      config:
+        - subnet: ${APP_SUBNET:-172.31.254.16/28}

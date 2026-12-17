@@ -11,6 +11,8 @@ PORT=${SMOKE_PORT:-18080}
 export VITE_SUPABASE_URL=${SMOKE_SUPABASE_URL:-https://smoke-test.supabase.co}
 export VITE_SUPABASE_ANON_KEY=${SMOKE_ANON_KEY:-smoke-test-anon-key}
 export WEB_PORT=$PORT APP_VERSION=smoke CSP_HEADER=Content-Security-Policy
+# own subnets (production uses 172.31.254.0/28 + .16/28) and the matching host gateways as trusted proxies
+export EDGE_SUBNET=172.31.254.32/28 APP_SUBNET=172.31.254.48/28 TRUSTED_PROXIES="172.31.254.33 172.31.254.49"
 compose() { docker compose -p "$PROJECT" --env-file /dev/null -f docker-compose.yml "$@"; }
 cleanup() {
   local rc=$?
@@ -56,6 +58,19 @@ check "api container has no published port" sh -c "! docker compose -p $PROJECT 
 check "web runs as non-root"  sh -c "test \"\$(docker compose -p $PROJECT exec -T web id -u)\" != 0"
 check "api runs as non-root"  sh -c "test \"\$(docker compose -p $PROJECT exec -T api id -u)\" != 0"
 check "dev server not in image" sh -c "! docker compose -p $PROJECT exec -T web sh -c 'command -v node || ls /usr/share/nginx/html/node_modules' >/dev/null 2>&1"
+
+echo "== client IP / trusted proxy (R19)"
+# SPA routes are logged as /index.html, so the probes use distinct real files / methods.
+curl -s -o /dev/null -H 'X-Real-IP: 203.0.113.77' "$BASE/theme-boot.js"                    # from the host = reverse-proxy position
+compose exec -T web wget -q -O /dev/null --header 'X-Real-IP: 203.0.113.99' "http://127.0.0.1:8080$ASSET" || true   # untrusted peer
+curl -s -o /dev/null -I -H 'CF-Connecting-IP: 203.0.113.55' "$BASE/theme-boot.js"          # header not trusted in X-Real-IP mode
+sleep 1
+WEBLOG=$(compose logs --no-color web 2>/dev/null)
+printf '%s\n' "$WEBLOG" | grep -E 'GET /theme-boot.js|GET /assets/|HEAD /theme-boot.js' | sed 's/^/    log: /' | tail -6
+check "trusted proxy (host) sets client IP"   sh -c "printf '%s' \"\$0\" | grep -Eq '\| 203\.0\.113\.77 \[.*GET /theme-boot\.js'" "$WEBLOG"
+check "untrusted peer cannot spoof client IP" sh -c "! printf '%s' \"\$0\" | grep -q '203.0.113.99' && printf '%s' \"\$0\" | grep -Eq '\| 127\.0\.0\.1 \[.*GET /assets/'" "$WEBLOG"
+check "CF-Connecting-IP ignored (X-Real-IP mode)" sh -c "! printf '%s' \"\$0\" | grep -q '203.0.113.55'" "$WEBLOG"
+check "too broad TRUSTED_PROXIES refuses to start" sh -c "out=\$(timeout 30 docker run --rm --read-only --tmpfs /tmp:mode=1777 --tmpfs /etc/nginx/conf.d:mode=1777 -e TRUSTED_PROXIES=172.16.0.0/12 -e SUPABASE_URL=https://x.supabase.co semester2plattform-web:smoke 2>&1); rc=\$?; test \$rc -ne 0 -a \$rc -ne 124 && printf '%s' \"\$out\" | grep -q 'too broad'"
 
 echo
 if [ $fail -eq 0 ]; then echo "SMOKE TEST PASSED"; else echo "SMOKE TEST FAILED"; exit 1; fi

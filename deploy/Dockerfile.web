@@ -20,6 +20,7 @@ RUN test -n "$VITE_SUPABASE_URL" && test -n "$VITE_SUPABASE_ANON_KEY" \
 # ---------- runtime ----------
 FROM nginxinc/nginx-unprivileged:1.30-alpine AS runtime
 COPY deploy/nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY --chmod=0755 deploy/nginx/05-real-ip.sh /docker-entrypoint.d/05-real-ip.sh
 COPY --from=build /app/dist /usr/share/nginx/html
 USER 101
 EXPOSE 8080
