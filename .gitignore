@@ -16,6 +16,6 @@ coverage/
 
 # staging (generated, local stack only)
 deploy/staging/.env.staging
-deploy/staging/supabase/.temp/
+**/supabase/.temp/
 deploy/staging/supabase/.branches/
 !deploy/staging/.env.staging.example

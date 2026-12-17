@@ -12,7 +12,7 @@ export VITE_SUPABASE_URL=${SMOKE_SUPABASE_URL:-https://smoke-test.supabase.co}
 export VITE_SUPABASE_ANON_KEY=${SMOKE_ANON_KEY:-smoke-test-anon-key}
 export WEB_PORT=$PORT APP_VERSION=smoke CSP_HEADER=Content-Security-Policy
 # own subnets (production uses 172.31.254.0/28 + .16/28) and the matching host gateways as trusted proxies
-export EDGE_SUBNET=172.31.254.32/28 APP_SUBNET=172.31.254.48/28 TRUSTED_PROXIES="172.31.254.33 172.31.254.49"
+export EDGE_SUBNET=172.31.254.32/28 APP_SUBNET=172.31.254.48/28 TRUSTED_PROXIES=172.31.254.33,172.31.254.49
 compose() { docker compose -p "$PROJECT" --env-file /dev/null -f docker-compose.yml "$@"; }
 cleanup() {
   local rc=$?

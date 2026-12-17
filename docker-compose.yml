@@ -34,7 +34,7 @@ services:
       # Docker host itself: connections from the central reverse proxy on the host arrive
       # from one of them. Other containers cannot reach the loopback-bound port.
       # See docs/deployment/DEPLOYMENT.md ("Client-IP / Trusted Proxy").
-      TRUSTED_PROXIES: ${TRUSTED_PROXIES-172.31.254.1 172.31.254.17}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-172.31.254.1,172.31.254.17}
       REAL_IP_HEADER: ${REAL_IP_HEADER:-X-Real-IP}
       NGINX_ENVSUBST_FILTER: "^(SUPABASE_URL|SUPABASE_WS_URL|CSP_HEADER|CSP_UPGRADE)$"
     ports:
