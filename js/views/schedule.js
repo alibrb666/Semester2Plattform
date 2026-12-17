@@ -474,10 +474,10 @@ function _updateScheduleSyncBar(container) {
         State.patchSchedulePrefs({ lastSyncedAt: new Date().toISOString(), lastError: null, eventCount: evs.length });
         Storage.saveNow(State.get());
         Toast.success('Aktualisiert', `${evs.length} Termine`);
-      } catch {
-        State.patchSchedulePrefs({ lastError: 'SYNC' });
+      } catch (err) {
+        State.patchSchedulePrefs({ lastError: err?.code || 'SYNC' });
         Storage.saveNow(State.get());
-        Toast.error('Sync fehlgeschlagen', 'CORS möglich — nutze Datei-Upload.');
+        Toast.error('Sync fehlgeschlagen', scheduleSync.icsErrorMessage(err?.code));
       }
     } else {
       Toast.info('Kein Live-Kalender', 'Bitte in den Einstellungen eine ICS-URL verbinden.');

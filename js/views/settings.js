@@ -544,7 +544,8 @@ function _bindSettings(container, subjects) {
       return;
     }
     if (sp.lastError) {
-      el.innerHTML = '<span style="color:var(--danger)">Letzter Sync fehlgeschlagen (oft CORS). Bitte .ics-Datei hochladen.</span>';
+      el.innerHTML = '<span style="color:var(--danger)"></span>';
+      el.firstChild.textContent = `Letzter Sync fehlgeschlagen. ${scheduleSync.icsErrorMessage(sp.lastError)}`;
       return;
     }
     const n = cache.events?.length ?? sp.eventCount ?? 0;
@@ -616,10 +617,7 @@ function _bindSettings(container, subjects) {
         lastError: err.code || 'SYNC'
       });
       Storage.saveNow(State.get());
-      Toast.error(
-        'Sync fehlgeschlagen',
-        'CORS blockiert den Zugriff. Lade die .ics-Datei direkt hoch (Google Calendar → Einstellungen → Exportieren).'
-      );
+      Toast.error('Sync fehlgeschlagen', scheduleSync.icsErrorMessage(err?.code));
       updateLastSyncLabel();
       updateSchedStatus();
     } finally {
@@ -647,8 +645,14 @@ function _bindSettings(container, subjects) {
   container.querySelector('#sched-ics-file')?.addEventListener('change', async e => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > scheduleSync.MAX_ICS_FILE_BYTES) {
+      Toast.error('ICS ungültig', 'Die Datei ist zu groß (max. 5 MB).');
+      e.target.value = '';
+      return;
+    }
     try {
       const txt = await file.text();
+      if (!txt.includes('BEGIN:VCALENDAR')) throw new Error('Die Datei ist keine iCalendar-Datei.');
       const events = scheduleSync.parseIcsToEvents(txt, 'ics-file');
       scheduleSync.saveCache(events, new Date().toISOString());
       State.set({ scheduleBlocks: State.getBlocks().filter(b => !b.locked) });
@@ -663,7 +667,8 @@ function _bindSettings(container, subjects) {
       Toast.success('ICS eingelesen', `${events.length} Termine`);
       refreshSchedulePanels();
     } catch (err) {
-      Toast.error('ICS ungültig', err.message || String(err));
+      // parser messages can quote file content – never render them
+      Toast.error('ICS ungültig', 'Die Datei konnte nicht gelesen werden.');
     }
     e.target.value = '';
   });
@@ -709,10 +714,10 @@ function _bindSettings(container, subjects) {
       Toast.success('Synchronisiert', `${evs.length} Termine geladen`);
       updateLastSyncLabel();
       updateSchedStatus();
-    } catch {
-      State.patchSchedulePrefs({ lastError: 'SYNC' });
+    } catch (err) {
+      State.patchSchedulePrefs({ lastError: err?.code || 'SYNC' });
       Storage.saveNow(State.get());
-      Toast.error('Sync fehlgeschlagen', 'CORS möglich — nutze ICS-Datei-Upload als Fallback.');
+      Toast.error('Sync fehlgeschlagen', scheduleSync.icsErrorMessage(err?.code));
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Jetzt synchronisieren'; }
     }

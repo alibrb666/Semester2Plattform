@@ -80,16 +80,19 @@ export function enrichEvent(ev, overrides) {
   return { ...ev, subjectId: sid || null, color };
 }
 
-const CORS_PROXIES = [
-  url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-  url => `https://corsproxy.io/?${encodeURIComponent(url)}`,
-  url => `https://cors-anywhere.herokuapp.com/${url}`,
-];
-
-function sameOriginProxyUrl(target) {
-  const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
-  return `${base}api/ics?url=${encodeURIComponent(target)}`;
+/**
+ * Same-origin API endpoint (nginx -> api container; in development the Vite dev server
+ * proxies /api to `npm run api`). The calendar URL is sent in the POST body and the
+ * request is authenticated with the Supabase access token. There is deliberately NO
+ * fallback to public CORS proxies or direct cross-origin fetches: private calendar
+ * URLs contain access tokens and must not be handed to third parties.
+ */
+function icsApiUrl() {
+  const base = (import.meta.env?.VITE_API_BASE || import.meta.env?.BASE_URL || '/').replace(/\/?$/, '/');
+  return `${base}api/ics`;
 }
+
+export const MAX_ICS_FILE_BYTES = 5 * 1024 * 1024;
 
 export function normalizeIcsUrl(rawUrl) {
   const raw = String(rawUrl || '').trim();
@@ -106,43 +109,48 @@ export function normalizeIcsUrl(rawUrl) {
   return raw;
 }
 
-export async function fetchIcsText(url) {
+export async function fetchIcsText(url, { getAccessToken = defaultAccessToken, fetchImpl = globalThis.fetch } = {}) {
   const fetchUrl = normalizeIcsUrl(url);
-  // 1) Same-origin proxy endpoint (best option against CORS in browser)
+  const token = await getAccessToken();
+  if (!token) throw Object.assign(new Error('UNAUTHORIZED'), { code: 'UNAUTHORIZED' });
+  let r;
   try {
-    const r = await fetch(sameOriginProxyUrl(fetchUrl), { cache: 'no-store' });
-    if (r.ok) {
-      const text = await r.text();
-      if (text.includes('BEGIN:VCALENDAR')) return text;
-    }
-  } catch (_) {}
-
-  // 2) Direct fetch
-  try {
-    const r = await fetch(fetchUrl, { mode: 'cors', cache: 'no-store' });
-    if (r.ok) {
-      const text = await r.text();
-      if (text.includes('BEGIN:VCALENDAR')) return text;
-    }
-  } catch (_) {}
-
-  // 3) Public proxy fallback chain
-  for (const proxyFn of CORS_PROXIES) {
-    try {
-      const r = await fetch(proxyFn(fetchUrl), {
-        cache: 'no-store',
-        headers: { 'Accept': 'text/calendar, text/plain, */*' }
-      });
-      if (r.ok) {
-        const text = await r.text();
-        if (text.includes('BEGIN:VCALENDAR')) return text;
-      }
-    } catch (_) {}
+    r = await fetchImpl(icsApiUrl(), {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ url: fetchUrl })
+    });
+  } catch {
+    throw Object.assign(new Error('FETCH_FAILED'), { code: 'FETCH_FAILED' });
   }
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    const code = String(body?.error || 'FETCH_FAILED').toUpperCase();
+    throw Object.assign(new Error(code), { code });
+  }
+  const text = await r.text();
+  if (!text.includes('BEGIN:VCALENDAR')) throw Object.assign(new Error('NOT_CALENDAR'), { code: 'NOT_CALENDAR' });
+  return text;
+}
 
-  const err = new Error('FETCH_FAILED');
-  err.code = 'FETCH_FAILED';
-  throw err;
+async function defaultAccessToken() {
+  const { supabase } = await import('./supabase.js');
+  const { data } = await supabase.auth.getSession();
+  return data?.session?.access_token || null;
+}
+
+/** User-facing explanation for an ICS sync error code (no technical details). */
+export function icsErrorMessage(code) {
+  switch (String(code || '').toUpperCase()) {
+    case 'HOST_NOT_ALLOWED': return 'Dieser Kalender-Anbieter ist nicht freigegeben. Lade die .ics-Datei hoch oder bitte den Betreiber, den Host freizugeben.';
+    case 'HTTPS_REQUIRED': return 'Nur https-Kalenderlinks werden unterstützt.';
+    case 'RATE_LIMITED': return 'Zu viele Synchronisierungen. Bitte später erneut versuchen.';
+    case 'UNAUTHORIZED': return 'Bitte erneut anmelden.';
+    case 'TOO_LARGE': return 'Der Kalender ist zu groß. Lade die .ics-Datei direkt hoch.';
+    case 'NOT_CALENDAR': case 'NOT_FOUND': return 'Unter diesem Link wurde kein Kalender gefunden.';
+    default: return 'Kalender konnte nicht geladen werden. Alternativ kannst du die .ics-Datei hochladen.';
+  }
 }
 
 export function parseIcsToEvents(icsText, sourceTag) {
