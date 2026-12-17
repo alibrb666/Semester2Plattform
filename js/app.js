@@ -19,13 +19,15 @@ import { renderErrors }    from './views/errors.js';
 import { renderMocks }     from './views/mocks.js';
 import { renderSettings }  from './views/settings.js';
 import { renderTodos }     from './views/todos.js';
-import { renderIcons, setPhases, applySubjectColors } from './util.js';
+import { renderIcons, setPhases, applySubjectColors, escapeHtml } from './util.js';
 import { Auth } from './auth.js';
+import { initAuthScreen, showAuthScreen } from './authScreen.js';
+import { findLegacyStates } from './legacyData.js';
 import * as Sync from './sync.js';
 import * as ScheduleSync from './scheduleSync.js';
 import { t, setLanguage, setLanguageSilent, getLanguage, initialLanguage, LANGUAGES, translateDom } from './i18n.js';
 
-const USER_KEY = 'learn.user_id';
+let _currentUserId = null;
 
 let _launchAppStarted = false;
 let _routerVisualListener = false;
@@ -63,8 +65,8 @@ function refreshCurrentView() {
   } catch (e) {
     console.error('[refreshCurrentView]', route, e);
     view.innerHTML = `<div class="view" style="padding:24px;max-width:520px">
-      <div style="color:var(--danger);font-weight:600">Ansicht "${route}" fehlgeschlagen</div>
-      <p style="color:var(--text-secondary);font-size:14px;margin-top:12px">${String(e?.message || e)}</p>
+      <div style="color:var(--danger);font-weight:600">Ansicht "${escapeHtml(route)}" fehlgeschlagen</div>
+      <p style="color:var(--text-secondary);font-size:14px;margin-top:12px">${escapeHtml(String(e?.message || e))}</p>
     </div>`;
   }
   renderIcons(document.querySelector('.topbar'));
@@ -136,220 +138,82 @@ const DEFAULT_STATE = {
 };
 
 /* ── Boot ───────────────────────────────────────────────────── */
-async function boot() {
-  const savedUserId = localStorage.getItem(USER_KEY);
-
-  if (savedUserId) {
-    setActiveUser(savedUserId);
-    const cached = Storage.load({ allowLegacy: false });
-    const defaultBase = JSON.parse(JSON.stringify(DEFAULT_STATE));
-    State.init(cached || defaultBase);
-    localStorage.setItem('learn.tz_offset', (cached?.settings?.timezoneOffset || defaultBase.settings.timezoneOffset || ''));
-    // Apply cached language immediately so shell doesn't flash German
-    const cachedLang = cached?.settings?.language || 'de';
-    setLanguageSilent(cachedLang);
-    launchApp();
-    applyShellLanguage();
-    const initialRoute = window.location.hash.replace('#', '') || 'dashboard';
-    Router.navigate(initialRoute);
-    if (navigator.onLine) document.getElementById('offline-banner')?.setAttribute('hidden', '');
-    Auth.getCurrentUser()
-      .then(user => { if (!user) return Auth.getOrCreateUser(); return user; })
-      .then(user => {
-        if (!user) return;
-        setActiveUser(user.id);
-        updateUserAvatar(user);
-        Sync.initOfflineHandling(user.id);
-        Sync.flushQueue(user.id);
-        const base = cached || JSON.parse(JSON.stringify(DEFAULT_STATE));
-        return Sync.loadAllData(user.id, base).then(stateData => {
-          State.init(stateData);
-          localStorage.setItem('learn.tz_offset', stateData.settings?.timezoneOffset || '');
-          Storage.saveNow(stateData);
-          Sync.pushProfileState(State.get(), user.id);
-          setLanguageSilent(stateData.settings.language || cachedLang);
-          applyShellLanguage();
-          refreshCurrentView();
-        });
-      })
-      .catch(e => console.warn('[Boot] Sync failed:', e));
-  } else {
-    document.getElementById('app')?.removeAttribute('aria-busy');
-    showNameScreen();
-  }
+function cloneDefaultState() {
+  return JSON.parse(JSON.stringify(DEFAULT_STATE));
 }
 
-function showNameScreen() {
-  const screen = document.getElementById('name-screen');
-  if (!screen) return;
-  screen.removeAttribute('hidden');
-  void waitForLucide(10000).then(() => renderIcons(screen));
+async function boot() {
+  initAuthScreen({ onSignedIn: (user, opts) => startApp(user, opts) });
+  Auth.onAuthStateChange(event => {
+    if (event === 'PASSWORD_RECOVERY') showAuthScreen('reset');
+    // signed out in another tab / token revoked: drop in-memory state
+    if (event === 'SIGNED_OUT' && _currentUserId) location.reload();
+  });
 
-  const showAuthError = message => {
-    const el = screen.querySelector('#auth-error');
-    if (!el) return;
-    el.textContent = message || '';
-    el.hidden = !message;
-  };
+  if (Auth.configError()) { showAuthScreen('login'); return; }
 
-  const startWithUser = async (user, name) => {
-    setActiveUser(user.id);
-    const cached = Storage.load({ allowLegacy: false });
-    const defaultBase = cached || JSON.parse(JSON.stringify(DEFAULT_STATE));
-    // Always prefer the language the user selected on the profile screen (getLanguage())
-    // over any hard-coded default, so non-German users see the correct language immediately.
-    defaultBase.settings = {
-      ...defaultBase.settings,
-      name: defaultBase.settings?.name || name || user.user_metadata?.name || 'Nutzer',
-      language: getLanguage() || defaultBase.settings?.language || 'de'
+  let session = null;
+  try { session = await Auth.getSession(); } catch (e) { console.warn('[Boot] session', e?.message); }
+
+  if (location.hash === '#reset-password' && session) { showAuthScreen('reset'); return; }
+  if (!session?.user) { showAuthScreen('login'); return; }
+  await startApp(session.user, { fresh: false });
+}
+
+/**
+ * Starts the app for an authenticated Supabase user. The auth uid is the only key
+ * for local storage, sync and RLS. Works offline from the local cache.
+ * fresh = true right after an interactive sign-in.
+ */
+async function startApp(user, { fresh = false } = {}) {
+  _currentUserId = user.id;
+  setActiveUser(user.id);
+  const languageChosenOnScreen = fresh && getLanguage() !== initialLanguage;
+
+  const cached = Storage.load({ allowLegacy: false });
+  const base = cached || cloneDefaultState();
+  if (!cached) {
+    base.settings = {
+      ...base.settings,
+      name: user.user_metadata?.name || base.settings.name,
+      language: getLanguage() || base.settings.language || 'de'
     };
-    setLanguage(defaultBase.settings.language);
-    State.init(defaultBase);
-    localStorage.setItem('learn.tz_offset', defaultBase.settings?.timezoneOffset || '');
-    Storage.saveNow(defaultBase);
-    updateUserAvatar(user);
-    Sync.initOfflineHandling(user.id);
-    screen.setAttribute('hidden', '');
-    // Remove auth inputs after successful login to prevent password-save prompts
-    // on unrelated save actions elsewhere in the app.
-    screen.innerHTML = '';
-    launchApp();
-    try {
-      if (cached) await Sync.migrateLocalData(defaultBase, user.id);
-      const stateData = await Sync.loadAllData(user.id, defaultBase);
-      // If the user changed the language on the profile screen (getLanguage() differs
-      // from the page-load default), their selection wins over the Supabase-stored value.
-      // Otherwise use the Supabase-saved language so returning users on new devices
-      // get their saved preference.
-      const profileScreenChanged = getLanguage() !== initialLanguage;
-      stateData.settings.language = profileScreenChanged
-        ? getLanguage()
-        : (stateData.settings.language || getLanguage());
-      localStorage.setItem('learn.tz_offset', stateData.settings?.timezoneOffset || '');
-      State.init(stateData);
-      Auth.updateLocalProfile({ id: user.id, name: stateData.settings.name || name || 'Nutzer', language: stateData.settings.language });
-      Storage.saveNow(stateData);
-      Sync.pushProfileState(State.get(), user.id);
-      // setLanguageSilent updates _lang without firing i18n:changed,
-      // then applyShellLanguage + refreshCurrentView run exactly once.
-      setLanguageSilent(stateData.settings.language);
-      applyShellLanguage();
-      refreshCurrentView();
-    } catch (e) {
-      console.warn('[Sync]', e);
-    }
-  };
-
-  const withBusy = async (btn, label, fn) => {
-    if (btn) { btn.disabled = true; btn.textContent = label; }
-    showAuthError('');
-    try { await fn(); }
-    catch (e) { showAuthError(e.message || String(e)); }
-    finally { if (btn) { btn.disabled = false; } }
-  };
-
-  async function renderProfileScreen(mode = 'list', selected = null) {
-    const profiles = Auth.listProfiles();
-    const hasProfiles = profiles.length > 0;
-    const langOptions = LANGUAGES.map(l => `<option value="${l.code}" ${getLanguage() === l.code ? 'selected' : ''}>${t(l.labelKey)}</option>`).join('');
-    screen.innerHTML = `
-      <div class="name-card profile-card">
-        <div class="auth-logo"><span class="brand-mark">1.0</span></div>
-        <h1 class="auth-title">${hasProfiles ? t('selectProfile') : t('welcome')}</h1>
-        <p class="auth-sub">${hasProfiles ? t('selectProfileSub') : t('welcomeSub')}</p>
-        <div class="profile-lang-row">
-          <label for="profile-lang">${t('language')}</label>
-          <select class="select" id="profile-lang">${langOptions}</select>
-        </div>
-        ${mode === 'create' || !hasProfiles ? `
-          <div class="auth-form" id="profile-create-form">
-            <div class="field">
-              <label for="input-name">${t('username')}</label>
-              <input class="input" id="input-name" type="text" placeholder="Ali" maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false" />
-            </div>
-            <div class="field">
-              <label for="input-pin">${t('pin')}</label>
-              <input class="input" id="input-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="one-time-code" placeholder="1234" />
-            </div>
-            <button class="btn btn-primary" id="btn-start" type="button">${hasProfiles ? t('addProfile') : t('createFirstProfile')}</button>
-            ${hasProfiles ? `<button class="btn btn-ghost" id="btn-cancel-create" type="button">${t('cancel')}</button>` : ''}
-          </div>
-        ` : `
-          <div class="profile-list" aria-label="${t('knownProfiles')}">
-            ${profiles.map(p => `
-              <button class="profile-tile" type="button" data-profile-id="${p.id}">
-                <span class="profile-avatar">${_esc(p.name).charAt(0).toUpperCase()}</span>
-                <span class="profile-name">${_esc(p.name)}</span>
-                <i data-lucide="${p.pinHash ? 'lock' : 'key-round'}"></i>
-              </button>`).join('')}
-          </div>
-          ${selected ? `
-            <div class="auth-form pin-panel">
-              <div class="settings-row-label">${_esc(selected.name)}</div>
-              <div class="field">
-                <label for="input-pin">${selected.pinHash ? t('pin') : t('createPin')}</label>
-                <input class="input" id="input-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="one-time-code" autofocus />
-              </div>
-              <button class="btn btn-primary" id="btn-unlock" type="button">${selected.pinHash ? t('unlock') : t('createPin')}</button>
-            </div>
-          ` : ''}
-          <button class="btn btn-secondary" id="btn-new-profile" type="button"><i data-lucide="plus"></i>${t('newProfile')}</button>
-        `}
-        <div class="auth-error" id="auth-error" hidden></div>
-        <p class="auth-hint">${t('profileHint')}</p>
-      </div>`;
-    renderIcons(screen);
-    if (!Auth.hasCloudConnection()) {
-      showAuthError('Supabase ENV fehlt: VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY. Cloud-Profile können lokal nicht geladen werden.');
-    }
-    screen.querySelector('#profile-lang')?.addEventListener('change', e => {
-      setLanguage(e.target.value);
-      renderProfileScreen(mode, selected);
-    });
-    screen.querySelector('#btn-new-profile')?.addEventListener('click', () => renderProfileScreen('create'));
-    screen.querySelector('#btn-cancel-create')?.addEventListener('click', () => renderProfileScreen('list'));
-    screen.querySelectorAll('[data-profile-id]').forEach(btn => {
-      btn.addEventListener('click', () => renderProfileScreen('list', profiles.find(p => p.id === btn.dataset.profileId)));
-    });
-    screen.querySelector('#btn-start')?.addEventListener('click', async () => {
-      const btn = screen.querySelector('#btn-start');
-      await withBusy(btn, t('opening'), async () => {
-        const name = screen.querySelector('#input-name')?.value.trim();
-        const pin = screen.querySelector('#input-pin')?.value.trim();
-        if (!name) throw new Error(t('nameRequired'));
-        if (!/^\d{4}$/.test(pin || '')) throw new Error(t('pinRequired'));
-        const user = await Auth.signInWithUsername(name, { pin, language: getLanguage() });
-        await startWithUser(user, name);
-      });
-      if (btn) btn.textContent = hasProfiles ? t('addProfile') : t('createFirstProfile');
-    });
-    screen.querySelector('#btn-unlock')?.addEventListener('click', async () => {
-      const btn = screen.querySelector('#btn-unlock');
-      await withBusy(btn, selected?.pinHash ? t('unlock') : t('createPin'), async () => {
-        const pin = screen.querySelector('#input-pin')?.value.trim();
-        if (!/^\d{4}$/.test(pin || '')) throw new Error(t('pinRequired'));
-        let profile = selected;
-        if (!profile.pinHash) profile = await Auth.setProfilePin(profile, pin);
-        // Prefer the profile screen selection if user changed it; otherwise use saved profile language.
-        setLanguage(getLanguage() !== initialLanguage ? getLanguage() : (profile.language || getLanguage()));
-        const user = await Auth.unlockProfile(profile, pin);
-        await startWithUser(user, profile.name);
-      });
-    });
-    screen.querySelectorAll('#input-name,#input-pin').forEach(input => {
-      input.addEventListener('keydown', e => {
-        if (e.key === 'Enter') screen.querySelector('#btn-start,#btn-unlock')?.click();
-      });
-    });
-    setTimeout(() => screen.querySelector('input,button.profile-tile')?.focus(), 50);
-
-    const before = profiles.map(p => `${p.id}:${p.name}`).join(',');
-    const merged = await Auth.syncProfilesFromCloud();
-    const after = merged.map(p => `${p.id}:${p.name}`).join(',');
-    if (before !== after) renderProfileScreen(mode, selected && merged.find(p => p.id === selected.id));
   }
+  if (languageChosenOnScreen) base.settings.language = getLanguage();
+  setLanguageSilent(base.settings.language || 'de');
+  State.init(base);
+  localStorage.setItem('learn.tz_offset', base.settings?.timezoneOffset || '');
+  Storage.saveNow(base);
 
-  renderProfileScreen();
+  launchApp();
+  applyShellLanguage();
+  updateUserAvatar(user);
+  Router.navigate(window.location.hash.replace('#', '') || 'dashboard');
+  if (navigator.onLine) document.getElementById('offline-banner')?.setAttribute('hidden', '');
+  Sync.initOfflineHandling(user.id);
+
+  if (!navigator.onLine) return;
+  try {
+    // 1) send what was recorded offline BEFORE reading the server state
+    await Sync.flushQueue(user.id);
+    if (fresh && cached) await Sync.migrateLocalData(base, user.id);
+    // 2) load and re-apply anything still pending so offline edits never disappear
+    const loaded = await Sync.loadAllData(user.id, State.get());
+    const stateData = Sync.applyPendingToState(loaded, user.id);
+    stateData.settings.language = languageChosenOnScreen
+      ? getLanguage()
+      : (stateData.settings.language || base.settings.language || 'de');
+    State.init(stateData);
+    localStorage.setItem('learn.tz_offset', stateData.settings?.timezoneOffset || '');
+    Storage.saveNow(stateData);
+    Sync.pushProfileState(State.get(), user.id);
+    setLanguageSilent(stateData.settings.language);
+    applyShellLanguage();
+    applySubjectColors(State.getSubjects());
+    refreshCurrentView();
+  } catch (e) {
+    console.warn('[Sync] initial load failed:', e?.message || e);
+  }
 }
 
 function launchApp() {
@@ -452,10 +316,9 @@ async function syncBeforeSignOut() {
   const uid = State.getUserId();
   const state = State.get();
   Storage.saveNow(state);
-  if (!uid) return;
-  await Sync.migrateLocalData(state, uid);
-  await Sync.pushProfileState(state, uid);
+  if (!uid || !navigator.onLine) return;
   await Sync.flushQueue(uid);
+  await Sync.migrateLocalData(state, uid);
 }
 
 async function maybeRefreshIcsSchedule() {
@@ -542,8 +405,8 @@ function showAccountModal() {
       <div style="display:flex;flex-direction:column;gap:12px">
         <div class="settings-row" style="border:none;padding:0">
           <div>
-            <div class="settings-row-label">${t('username')}</div>
-            <div class="settings-row-sub" id="account-name">…</div>
+            <div class="settings-row-label">${escapeHtml(t('accountEmail'))}</div>
+            <div class="settings-row-sub" id="account-email">…</div>
           </div>
         </div>
         <div class="settings-row" style="border:none;padding:0">
@@ -553,51 +416,60 @@ function showAccountModal() {
           </div>
         </div>
       </div>`,
-    footer: `<button class="btn btn-secondary btn-sm" id="btn-switch-profile">${t('switchProfile')}</button>
-             <button class="btn btn-danger btn-sm" id="btn-logout">${t('logout')}</button>
-             <button class="btn btn-secondary btn-sm" id="btn-device-reset">${t('deviceReset')}</button>
-             <button class="btn btn-ghost btn-sm" id="btn-account-close">${t('close')}</button>`
+    footer: `<button class="btn btn-danger btn-sm" id="btn-logout">${escapeHtml(t('logout'))}</button>
+             <button class="btn btn-secondary btn-sm" id="btn-logout-all">${escapeHtml(t('logoutAllDevices'))}</button>
+             <button class="btn btn-secondary btn-sm" id="btn-device-reset">${escapeHtml(t('deviceReset'))}</button>
+             <button class="btn btn-ghost btn-sm" id="btn-account-close">${escapeHtml(t('close'))}</button>`
   });
-  Auth.getCurrentUser().then(u => {
+  Auth.getUser().then(u => {
     const uid = document.getElementById('account-uid');
-    const name = document.getElementById('account-name');
+    const email = document.getElementById('account-email');
     if (uid && u) uid.textContent = u.id;
-    if (name && u) name.textContent = u.user_metadata?.name || t('username');
+    if (email && u) email.textContent = u.email || '—';
   });
   modal.el.querySelector('#btn-account-close')?.addEventListener('click', () => modal.close());
-  modal.el.querySelector('#btn-switch-profile')?.addEventListener('click', async () => {
+  modal.el.querySelector('#btn-logout')?.addEventListener('click', () => { modal.close(); logout('local'); });
+  modal.el.querySelector('#btn-logout-all')?.addEventListener('click', () => { modal.close(); logout('global'); });
+  modal.el.querySelector('#btn-device-reset')?.addEventListener('click', () => {
     modal.close();
-    try { await syncBeforeSignOut(); } catch (e) { console.warn('[Switch Profile Sync]', e); }
-    try { await Auth.signOut(); } catch (e) { console.warn('[Switch Profile SignOut]', e); }
-    location.reload();
-  });
-  modal.el.querySelector('#btn-logout')?.addEventListener('click', async () => {
-    modal.close();
-    try {
-      await syncBeforeSignOut();
-    } catch (e) {
-      console.warn('[Logout]', e);
-    }
-    try { await Auth.signOut(); } catch (e) { console.warn('[Logout SignOut]', e); }
-    location.reload();
-  });
-  modal.el.querySelector('#btn-device-reset')?.addEventListener('click', async () => {
-    modal.close();
+    const legacyCount = findLegacyStates(State.getUserId()).length;
     const confirmModal = Modal.open({
       title: t('Gerät zurücksetzen?'),
       size: 'sm',
-      body: `<p style="color:var(--text-secondary);font-size:14px;line-height:1.55">${t('Alle lokalen Daten werden gelöscht. Beim nächsten Start erscheint der Name-Screen wieder.')}<br><br>${t('Daten in der Cloud bleiben erhalten — du kannst dich auf einem anderen Gerät wieder einloggen.')}</p>`,
-      footer: `<button class="btn btn-ghost" id="device-reset-cancel">${t('Abbrechen')}</button>
-               <button class="btn btn-danger" id="device-reset-confirm">${t('Zurücksetzen')}</button>`
+      body: `<p style="color:var(--text-secondary);font-size:14px;line-height:1.55">${escapeHtml(t('Alle lokalen Daten werden gelöscht. Beim nächsten Start erscheint der Name-Screen wieder.'))}<br><br>${escapeHtml(t('Daten in der Cloud bleiben erhalten — du kannst dich auf einem anderen Gerät wieder einloggen.'))}</p>
+        ${legacyCount ? `<p style="color:var(--danger);font-size:14px;margin-top:8px">${escapeHtml(t('legacyDataTitle'))}: ${legacyCount}. ${escapeHtml(t('legacyDataSub'))}</p>` : ''}`,
+      footer: `<button class="btn btn-ghost" id="device-reset-cancel">${escapeHtml(t('Abbrechen'))}</button>
+               <button class="btn btn-danger" id="device-reset-confirm">${escapeHtml(t('Zurücksetzen'))}</button>`
     });
     confirmModal.el.querySelector('#device-reset-cancel')?.addEventListener('click', () => confirmModal.close());
     confirmModal.el.querySelector('#device-reset-confirm')?.addEventListener('click', async () => {
       confirmModal.close();
-      try { await Auth.signOut(); } catch {}
+      _currentUserId = null;
+      try { await Auth.signOut('local'); } catch {}
       Storage.clear();
       location.reload();
     });
   });
+}
+
+async function logout(scope) {
+  const uid = State.getUserId();
+  try { await syncBeforeSignOut(); } catch (e) { console.warn('[Logout] sync', e?.message || e); }
+  const finish = async () => {
+    _currentUserId = null;   // the SIGNED_OUT listener must not reload twice
+    try { await Auth.signOut(scope); } catch (e) { console.warn('[Logout]', e?.message || e); }
+    location.reload();
+  };
+  if (Sync.pendingCount(uid) === 0) return finish();
+  const m = Modal.open({
+    title: t('logout'),
+    size: 'sm',
+    body: `<p style="color:var(--text-secondary);font-size:14px;line-height:1.55">${escapeHtml(t('pendingSyncWarning'))}</p>`,
+    footer: `<button class="btn btn-ghost" id="logout-cancel">${escapeHtml(t('cancel'))}</button>
+             <button class="btn btn-danger" id="logout-confirm">${escapeHtml(t('logout'))}</button>`
+  });
+  m.el.querySelector('#logout-cancel')?.addEventListener('click', () => m.close());
+  m.el.querySelector('#logout-confirm')?.addEventListener('click', () => { m.close(); finish(); });
 }
 
 function showShortcuts() {
@@ -642,10 +514,6 @@ function updateUserAvatar(user) {
   const name = State.getSettings()?.name || user.user_metadata?.name || '?';
   initial.textContent = name.charAt(0).toUpperCase();
   avatar.dataset.tooltip = name;
-}
-
-function _esc(s) {
-  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
 boot();

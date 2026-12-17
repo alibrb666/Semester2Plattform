@@ -1,12 +1,14 @@
 import { State } from '../state.js';
 import { Storage } from '../storage.js';
 import { Theme } from '../theme.js';
-import { renderIcons, setPhases, applySubjectColors, localeTag, resolveSubjectColorHex } from '../util.js';
+import { renderIcons, setPhases, applySubjectColors, localeTag, resolveSubjectColorHex, escapeHtml, safeColor, safeIdent, createPdfFrame } from '../util.js';
+import { supabaseUrlForCsp } from '../supabase.js';
 import { Toast } from '../components/toast.js';
 import { Modal } from '../components/modal.js';
 import * as scheduleSync from '../scheduleSync.js';
 import { t, setLanguage, LANGUAGES, translateDom } from '../i18n.js';
-import { Auth } from '../auth.js';
+import * as Sync from '../sync.js';
+import { findLegacyStates, buildLegacyExport, downloadJson } from '../legacyData.js';
 import { uploadPdfFile, getPdfPreviewUrl } from '../fileStorage.js';
 
 export function renderSettings(container) {
@@ -234,6 +236,8 @@ export function renderSettings(container) {
           </div>
         </section>
 
+        ${renderLegacySection()}
+
         <!-- Danger zone -->
         <section class="settings-section">
           <div class="settings-section-title">Gefahrenzone</div>
@@ -336,13 +340,11 @@ function _bindSettings(container, subjects) {
   container.querySelector('#set-name')?.addEventListener('blur', e => {
     const name = e.target.value.trim() || 'Lukas';
     State.updateSettings({ name });
-    Auth.updateLocalProfile({ name });
     Toast.success('Name gespeichert');
   });
   container.querySelector('#set-language')?.addEventListener('change', e => {
     const language = e.target.value || 'de';
     State.updateSettings({ language });
-    Auth.updateLocalProfile({ language });
     setLanguage(language);
     Storage.saveNow(State.get());
     Toast.success('Sprache gespeichert');
@@ -461,23 +463,37 @@ function _bindSettings(container, subjects) {
 
   /* Export */
   container.querySelector('#btn-export')?.addEventListener('click', exportData);
+  bindLegacySection(container);
 
   /* Import */
   container.querySelector('#btn-import')?.addEventListener('change', e => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_BACKUP_BYTES) {
+      Toast.error('Wiederherstellung fehlgeschlagen', 'Die Datei ist zu groß (max. 25 MB).');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = ev => {
+    reader.onload = async ev => {
+      let data;
       try {
-        const raw = JSON.parse(ev.target.result);
-        const data = normalizeImportedState(raw);
-        State.init(data);
-        Storage.saveNow(data);
-        Toast.success('Backup wiederhergestellt', `${data.sessions.length} Sessions geladen`);
-        setTimeout(() => location.reload(), 150);
+        data = normalizeImportedState(JSON.parse(ev.target.result));
       } catch (err) {
-        Toast.error('Wiederherstellung fehlgeschlagen', err.message);
+        Toast.error('Wiederherstellung fehlgeschlagen', err instanceof SyntaxError ? 'Die Datei ist kein gültiges JSON.' : err.message);
+        return;
       }
+      State.init(data);
+      Storage.saveNow(data);
+      const uid = State.getUserId();
+      let summary = null;
+      if (uid) {
+        try { summary = await Sync.importState(data, uid); } catch (err) { console.warn('[Import] push', err?.message); }
+      }
+      Toast.success('Backup wiederhergestellt', summary
+        ? `${data.sessions.length} Sessions · ${summary.ok} übertragen, ${summary.queued} ausstehend, ${summary.rejected} abgelehnt`
+        : `${data.sessions.length} Sessions geladen`);
+      setTimeout(() => location.reload(), 1200);
     };
     reader.onerror = () => Toast.error('Wiederherstellung fehlgeschlagen', 'Datei konnte nicht gelesen werden.');
     reader.readAsText(file);
@@ -828,6 +844,52 @@ function _openSubjectModal(subj, isNew, container) {
     // Refresh TopBar countdowns
     document.dispatchEvent(new CustomEvent('subjects:changed'));
     renderSettings(container);
+  });
+}
+
+const MAX_BACKUP_BYTES = 25 * 1024 * 1024;
+
+function renderLegacySection() {
+  const legacy = findLegacyStates(State.getUserId());
+  const dead = Sync.getDeadLetters().filter(d => d.userId === State.getUserId());
+  if (!legacy.length && !dead.length) return '';
+  const rows = legacy.map((l, i) => `
+    <div class="settings-row">
+      <div>
+        <div class="settings-row-label">${escapeHtml(l.name)}</div>
+        <div class="settings-row-sub">${l.sessions} Sessions · ${l.todos} Todos · ${l.subjects} Fächer${l.pendingSync ? ` · ${l.pendingSync} nicht synchronisiert` : ''}</div>
+      </div>
+      <button class="btn btn-secondary btn-sm" type="button" data-legacy-export="${i}"><i data-lucide="download"></i> ${escapeHtml(t('legacyExport'))}</button>
+    </div>`).join('');
+  return `
+    <section class="settings-section" id="settings-legacy-section">
+      ${legacy.length ? `<div class="settings-section-title">${escapeHtml(t('legacyDataTitle'))}</div>
+      <p class="settings-row-sub" style="margin-bottom:8px">${escapeHtml(t('legacyDataSub'))}</p>${rows}` : ''}
+      ${dead.length ? `<div class="settings-section-title" style="margin-top:12px">${escapeHtml(t('syncProblemsTitle'))}</div>
+      <div class="settings-row">
+        <div><div class="settings-row-sub">${escapeHtml(t('syncProblemsSub'))} (${dead.length})</div></div>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-deadletter-export"><i data-lucide="download"></i> ${escapeHtml(t('legacyExport'))}</button>
+      </div>` : ''}
+    </section>`;
+}
+
+function bindLegacySection(container) {
+  const legacy = findLegacyStates(State.getUserId());
+  container.querySelectorAll('[data-legacy-export]').forEach(btn => btn.addEventListener('click', () => {
+    const entry = legacy[Number(btn.dataset.legacyExport)];
+    if (!entry) return;
+    try {
+      const doc = buildLegacyExport(entry.storageKey);
+      downloadJson(doc, `lernplattform-altdaten-${new Date().toISOString().slice(0, 10)}.json`);
+      Toast.success('Altdaten exportiert', 'Über „Backup wiederherstellen“ kannst du sie in dein Konto importieren.');
+    } catch (err) {
+      Toast.error('Export fehlgeschlagen', err.message);
+    }
+  }));
+  container.querySelector('#btn-deadletter-export')?.addEventListener('click', () => {
+    const dead = Sync.getDeadLetters().filter(d => d.userId === State.getUserId());
+    downloadJson({ exportedAt: new Date().toISOString(), rejectedChanges: dead },
+      `lernplattform-abgelehnte-aenderungen-${new Date().toISOString().slice(0, 10)}.json`);
   });
 }
 

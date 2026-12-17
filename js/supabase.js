@@ -3,51 +3,69 @@ import { createClient } from '@supabase/supabase-js';
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-function createFallbackClient() {
-  const ok = (data = null) => Promise.resolve({ data, error: null });
-  const query = {
-    select() { return this; },
-    eq() { return this; },
-    order() { return this; },
-    limit() { return this; },
-    delete() { return this; },
-    single() { return ok(null); },
-    upsert() { return ok(null); },
-    insert() { return ok(null); },
-    update() { return ok(null); },
-    then(resolve, reject) { return ok([]).then(resolve, reject); }
-  };
+/**
+ * Only the public anon key may ever be shipped to the browser. A service_role key
+ * bypasses RLS; refuse to start with one (its JWT payload carries role=service_role,
+ * new-style secret keys start with "sb_secret_").
+ */
+export function isPrivilegedKey(key) {
+  const k = String(key || '');
+  if (k.startsWith('sb_secret_')) return true;
+  const parts = k.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const json = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return json?.role === 'service_role';
+  } catch {
+    return false;
+  }
+}
+
+function unavailable() {
+  const error = new Error('Supabase ist nicht konfiguriert.');
+  const res = Promise.resolve({ data: null, error });
+  const query = new Proxy({}, {
+    get: (_, prop) => (prop === 'then' ? res.then.bind(res) : () => query)
+  });
   return {
-    from() { return query; },
-    storage: {
-      from() {
-        return {
-          async upload() { return { data: null, error: new Error('Supabase Storage nicht verfügbar (Fallback).') }; },
-          async createSignedUrl() { return { data: null, error: new Error('Supabase Storage nicht verfügbar (Fallback).') }; }
-        };
-      }
-    },
+    from: () => query,
+    storage: { from: () => ({ upload: () => res, createSignedUrl: () => res }) },
     auth: {
-      async getSession() { return { data: { session: null }, error: null }; },
-      async signInAnonymously() { return { data: { user: { id: 'local-anon', user_metadata: {} } }, error: null }; },
-      async signOut() { return { error: null }; }
+      getSession: async () => ({ data: { session: null }, error: null }),
+      getUser: async () => ({ data: { user: null }, error }),
+      onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+      signInWithPassword: () => res,
+      signUp: () => res,
+      signOut: async () => ({ error: null }),
+      resetPasswordForEmail: () => res,
+      updateUser: () => res
     }
   };
 }
 
 let supabase;
-const isFallback = !supabaseUrl || !supabaseKey;
+let configError = null;
 if (!supabaseUrl || !supabaseKey) {
-  console.warn('[Supabase] ENV fehlt – Local-Fallback aktiv (ohne Cloud-Sync).');
-  supabase = createFallbackClient();
+  configError = 'VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY fehlen.';
+} else if (isPrivilegedKey(supabaseKey)) {
+  configError = 'Privilegierter Supabase-Key im Frontend erkannt – Start verweigert.';
+}
+
+if (configError) {
+  console.error(`[Supabase] ${configError}`);
+  supabase = unavailable();
 } else {
-  try {
-    supabase = createClient(supabaseUrl, supabaseKey);
-  } catch (e) {
-    console.warn('[Supabase] Init fehlgeschlagen – Local-Fallback aktiv:', e?.message || e);
-    supabase = createFallbackClient();
-  }
+  supabase = createClient(supabaseUrl, supabaseKey, {
+    auth: {
+      flowType: 'pkce',
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true
+    }
+  });
 }
 
 export { supabase };
-export const isSupabaseFallback = isFallback;
+export const isSupabaseFallback = !!configError;
+export const supabaseConfigError = configError;
+export const supabaseUrlForCsp = supabaseUrl || '';

@@ -180,7 +180,7 @@ function hashString(input) {
 }
 
 export function resolveSubjectColorHex(subject) {
-  if (subject?.colorHex) return subject.colorHex;
+  if (subject?.colorHex && /^#[0-9a-f]{6}$/i.test(String(subject.colorHex))) return subject.colorHex;
   const id = String(subject?.id || '').toLowerCase();
   const name = String(subject?.name || '').toLowerCase();
   const key = `${id} ${name}`;
@@ -194,6 +194,7 @@ export function resolveSubjectColorHex(subject) {
 export function applySubjectColors(subjects) {
   const root = document.documentElement;
   (subjects || []).forEach(s => {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(s?.id ?? ''))) return;
     root.style.setProperty(`--subject-${s.id}`, resolveSubjectColorHex(s));
   });
 }
@@ -345,4 +346,63 @@ export function isReviewDue(entry) {
   const due = reviewDates(entry);
   if (!due) return false;
   return due <= new Date();
+}
+
+/* ── Output encoding & validation (XSS hardening) ───────────── */
+
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
+
+/** Escapes text for HTML element content AND quoted attribute values. */
+export function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"'`]/g, c => HTML_ESCAPES[c]);
+}
+export const esc = escapeHtml;
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+/** Returns the colour if it is a #RRGGBB hex value, otherwise the fallback. */
+export function safeColor(value, fallback = '#8B5CF6') {
+  return HEX_COLOR.test(String(value || '')) ? String(value) : fallback;
+}
+
+/** Restricts identifiers used inside CSS custom-property names / data attributes. */
+export function safeIdent(value, fallback = 'x') {
+  const v = String(value ?? '');
+  return /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : fallback;
+}
+
+/** CSS colour reference for a subject id: var(--subject-<id>) with a validated id. */
+export function subjectVar(id) {
+  return `var(--subject-${safeIdent(id, 'none')})`;
+}
+
+const PDF_DATA_URL = /^data:application\/pdf;base64,[A-Za-z0-9+/=\s]*$/;
+/**
+ * Only allows URLs that can safely be used as <iframe src> for a PDF preview:
+ * base64 PDF data URLs, blob: URLs of this origin and https URLs of the configured
+ * Supabase project (signed storage URLs). Everything else (javascript:, data:text/html,
+ * arbitrary hosts) is rejected.
+ */
+export function isSafePdfUrl(url, allowedOrigin = '') {
+  const u = String(url || '');
+  if (PDF_DATA_URL.test(u.slice(0, 64)) && PDF_DATA_URL.test(u)) return true;
+  try {
+    const parsed = new URL(u, globalThis.location?.href);
+    if (parsed.protocol === 'blob:') return parsed.origin === globalThis.location?.origin;
+    if (parsed.protocol !== 'https:') return false;
+    return !!allowedOrigin && parsed.origin === new URL(allowedOrigin).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Creates a PDF preview iframe via the DOM (no HTML string interpolation). */
+export function createPdfFrame(url, allowedOrigin = '') {
+  if (!isSafePdfUrl(url, allowedOrigin)) return null;
+  const frame = document.createElement('iframe');
+  frame.src = url;
+  frame.title = 'PDF';
+  // no sandbox attribute: Chromium refuses to render PDFs in sandboxed frames.
+  // Safety comes from isSafePdfUrl() (only PDF data/blob URLs or the own Supabase origin).
+  frame.style.cssText = 'width:100%;height:70vh;border:1px solid var(--border);border-radius:10px';
+  return frame;
 }

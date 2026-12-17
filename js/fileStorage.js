@@ -1,14 +1,30 @@
-import { supabase, isSupabaseFallback } from './supabase.js';
+import { supabase, isSupabaseFallback, supabaseUrlForCsp } from './supabase.js';
+import { isSafePdfUrl } from './util.js';
 
 const BUCKET = 'materials';
-
-function extFromName(name = '') {
-  const i = String(name).lastIndexOf('.');
-  return i >= 0 ? String(name).slice(i).toLowerCase() : '.pdf';
-}
+export const MAX_PDF_BYTES = 15 * 1024 * 1024;   // also enforce on the bucket (file_size_limit)
 
 function safeSegment(v) {
-  return String(v || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return String(v || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+}
+
+function safeFileName(name) {
+  const clean = String(name || 'Dokument.pdf').replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').slice(0, 120);
+  return clean.toLowerCase().endsWith('.pdf') ? clean : `${clean}.pdf`;
+}
+
+/**
+ * Validates a user-selected PDF: size limit, declared type and the "%PDF-" magic
+ * bytes (the browser-reported MIME type alone is not trustworthy).
+ */
+export async function validatePdfFile(file, maxBytes = MAX_PDF_BYTES) {
+  if (!file) throw new Error('Datei fehlt.');
+  if (!file.size) throw new Error('Die Datei ist leer.');
+  if (file.size > maxBytes) throw new Error(`Die Datei ist zu groß (max. ${Math.round(maxBytes / 1024 / 1024)} MB).`);
+  if (file.type && file.type !== 'application/pdf') throw new Error('Nur PDF-Dateien sind erlaubt.');
+  const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+  const magic = String.fromCharCode(...head);
+  if (magic !== '%PDF-') throw new Error('Die Datei ist kein gültiges PDF.');
 }
 
 async function fileToDataUrl(file) {
@@ -20,46 +36,42 @@ async function fileToDataUrl(file) {
   });
 }
 
-export async function uploadPdfFile({ userId, subjectId = 'general', file }) {
-  if (!file) throw new Error('Datei fehlt.');
+/** Reads a validated PDF as base64 data URL with a normalised MIME type. */
+export async function readPdfAsDataUrl(file, maxBytes) {
+  await validatePdfFile(file, maxBytes);
+  const url = await fileToDataUrl(file);
+  return url.replace(/^data:[^;,]*;base64,/, 'data:application/pdf;base64,');
+}
+
+export async function uploadPdfFile({ subjectId = 'general', file }) {
+  await validatePdfFile(file);
+  const name = safeFileName(file.name);
   if (isSupabaseFallback) {
-    return {
-      name: file.name || 'Dokument.pdf',
-      dataUrl: await fileToDataUrl(file),
-      mimeType: file.type || 'application/pdf',
-      size: Number(file.size || 0),
-      uploadedAt: new Date().toISOString()
-    };
+    return { name, dataUrl: await readPdfAsDataUrl(file), mimeType: 'application/pdf', size: Number(file.size || 0), uploadedAt: new Date().toISOString() };
   }
+  // The storage path MUST start with the auth uid – the bucket policies check it.
   const { data, error: authError } = await supabase.auth.getUser();
   if (authError) throw authError;
-  const authUid = data?.user?.id;
-  const uid = safeSegment(authUid || userId);
-  if (!uid) throw new Error('Keine gültige Nutzer-ID gefunden.');
-  const sid = safeSegment(subjectId || 'general');
-  const path = `${uid}/${sid}/${crypto.randomUUID()}${extFromName(file.name)}`;
+  const uid = data?.user?.id;
+  if (!uid) throw new Error('Nicht angemeldet.');
+  const path = `${uid}/${safeSegment(subjectId) || 'general'}/${crypto.randomUUID()}.pdf`;
   const { error } = await supabase.storage.from(BUCKET).upload(path, file, {
     cacheControl: '3600',
     upsert: false,
-    contentType: file.type || 'application/pdf'
+    contentType: 'application/pdf'
   });
   if (error) throw error;
-  return {
-    name: file.name || 'Dokument.pdf',
-    storagePath: path,
-    mimeType: file.type || 'application/pdf',
-    size: Number(file.size || 0),
-    uploadedAt: new Date().toISOString()
-  };
+  return { name, storagePath: path, mimeType: 'application/pdf', size: Number(file.size || 0), uploadedAt: new Date().toISOString() };
 }
 
 export async function getPdfPreviewUrl(attachment) {
   if (!attachment) return null;
-  if (attachment.dataUrl) return attachment.dataUrl;
+  if (attachment.dataUrl) return isSafePdfUrl(attachment.dataUrl) ? attachment.dataUrl : null;
   if (!attachment.storagePath || isSupabaseFallback) return null;
   const { data, error } = await supabase.storage
     .from(BUCKET)
-    .createSignedUrl(attachment.storagePath, 60 * 60);
+    .createSignedUrl(String(attachment.storagePath), 60 * 10);
   if (error) throw error;
-  return data?.signedUrl || null;
+  const url = data?.signedUrl || null;
+  return url && isSafePdfUrl(url, supabaseUrlForCsp) ? url : null;
 }
