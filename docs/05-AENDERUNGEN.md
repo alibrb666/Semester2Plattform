@@ -126,6 +126,26 @@ Status: A = neu, M = geändert, D = gelöscht, R = umbenannt.
 | M | `vite.config.js` |
 | A | `vitest.config.js` |
 
+## Abweichungen vom Auftrag
+
+### Branch `security/dependency-updates` / Commit `a602a02` nicht vorhanden
+Laut Auftrag sollten die Dependency-Updates aus dem Branch `security/dependency-updates` (Commit `a602a02`) übernommen werden. Geprüft am 2026-12-17:
+- lokal: kein Branch dieses Namens; `git cat-file -t a602a02` → „Not a valid object name“
+- GitHub (`git ls-remote --heads origin`): einziger Branch ist `main` (`454b26a`)
+
+Die Updates wurden deshalb in Commit `ce884fb` nachgebaut, mit dem im Auftrag genannten Zielstand und ohne Major-Upgrades bei Laufzeitabhängigkeiten:
+- `vite` 8.0.13 → 8.4.4
+- `@supabase/supabase-js` → ^2.120.1
+- Testwerkzeuge neu: `vitest` 5, `@electric-sql/pglite` 0.3 (PG 17), `jsdom`
+
+Ergebnis: `npm audit` 0 Schwachstellen, Build ohne Warnungen. Sollte der ursprüngliche Commit `a602a02` noch auf einem anderen Rechner existieren, bitte mit `ce884fb` vergleichen (`package.json`, `package-lock.json`), bevor er gepusht wird. Sonst entstehen konkurrierende Lockfiles.
+
+### Vercel-Preview-Deployments für diesen Branch abgeschaltet
+Das Repository ist mit dem Vercel-Projekt `semester2-plattform` verknüpft. Dessen Git-Integration würde beim Push automatisch ein Preview-Deployment des neuen Frontends gegen die **Produktions-Supabase** bauen; Registrierungen dort würden Konten im Produktionsprojekt anlegen. `vercel.json` deaktiviert deshalb Git-Deployments für `security/*`. Für `main` ändert sich nichts. Der Status des Vercel-Projekts selbst konnte nicht geprüft werden, weil die Vercel-CLI nicht angemeldet ist.
+
+### Hinweis für einen späteren Merge (nicht freigegeben)
+`.github/workflows/deploy.yml` (GitHub Pages) läuft bei jedem Push auf `main` und nutzt Node 20. Ein Merge würde das neue Frontend auf GitHub Pages veröffentlichen. Dort gibt es keine `/api/ics`, die Kalendersynchronisation fällt also aus. Außerdem verlangt `package.json` Node ≥ 22.9. Vor einem Merge: Workflow abschalten oder auf Node 22 umstellen (Runbook Phase 9).
+
 ## Deliverables
 
 | Deliverable | Ort |
