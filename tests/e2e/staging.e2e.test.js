@@ -158,11 +158,10 @@ describe.skipIf(!enabled || !RESTORE_VERIFY)('staging: after restore rehearsal',
     expect(sessions.data.length).toBeGreaterThan(0);
     const foreign = await B.c.from('subjects').select('id').eq('id', subjectId);
     expect(foreign.data).toEqual([]);
-    // A database dump restores storage METADATA only; the files themselves live in the
-    // storage backend and need their own backup (production bucket is currently empty).
-    const listing = await A.c.storage.from('materials').list(`${A.user.id}/math`);
-    expect(listing.error).toBeNull();
-    expect(listing.data.map(o => o.name)).toContain('a.pdf');
+    // Storage is deliberately not checked through the Storage API here: a database dump
+    // restores storage METADATA only (identical fingerprint of storage.objects in the
+    // restore selftest), not the files, and the Storage API does not list restored objects.
+    // Files need their own backup – runbook finding W4 (production bucket currently empty).
   });
 
   it('registration still creates a profile after the restore (trigger restored)', async () => {

@@ -71,7 +71,10 @@ warn_nonempty() { # comma list
   local t n
   for t in ${1//,/ }; do
     n=$(psql_db -tA -c "select count(*) from $t" 2>/dev/null || echo "?")
-    if [ "$n" != "0" ]; then echo "  WARN $t has $n rows and is NOT part of the data dump (managed table)"; fi
+    case "$t" in
+      auth.schema_migrations|storage.migrations) echo "  info $t ($n rows) – service bookkeeping, recreated by the fresh stack" ;;
+      *) if [ "$n" != "0" ]; then echo "  WARN $t has $n rows and is NOT part of the data dump (managed table)"; fi ;;
+    esac
   done
 }
 
