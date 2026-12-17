@@ -1,0 +1,18 @@
+# STAGING override – only together with scripts/staging/staging.sh, which loads
+# deploy/staging/.env.staging (generated from the LOCAL Supabase stack) and refuses
+# any production Supabase URL or privileged key.
+#
+#   scripts/staging/staging.sh up
+#
+# Project name, ports and subnets differ from production, so staging can run next to it.
+services:
+  web:
+    restart: "no"
+  api:
+    restart: "no"
+    networks: [app, supabase]   # reaches the local Supabase gateway (kong) by container name
+
+networks:
+  supabase:
+    external: true
+    name: ${STAGING_SUPABASE_NETWORK:?run scripts/staging/staging.sh}
