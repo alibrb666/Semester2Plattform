@@ -1,4 +1,4 @@
-import { renderIcons } from '../util.js';
+import { renderIcons, safeIdent, escapeHtml } from '../util.js';
 import { t, translateDom } from '../i18n.js';
 
 const root = () => document.getElementById('modal-root');
@@ -22,7 +22,14 @@ function closeTop() {
 }
 
 export const Modal = {
+  /**
+   * title is ALWAYS plain text (set via textContent).
+   * body/footer are trusted HTML templates: callers must escape every dynamic value
+   * with escapeHtml() (js/util.js) before interpolating it.
+   */
   open({ title, body, footer, size = '', onClose, id = Math.random().toString(36).slice(2) }) {
+    id = safeIdent(id, Math.random().toString(36).slice(2));
+    size = safeIdent(size, '');
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
     backdrop.setAttribute('role', 'dialog');
@@ -31,8 +38,8 @@ export const Modal = {
     backdrop.innerHTML = `
       <div class="modal ${size ? 'modal-' + size : ''}" role="document">
         <div class="modal-header">
-          <h2 class="modal-title" id="modal-title-${id}">${title || ''}</h2>
-          <button class="icon-btn modal-close-btn" aria-label="${t('close')} (Esc)">
+          <h2 class="modal-title" id="modal-title-${id}"></h2>
+          <button class="icon-btn modal-close-btn" aria-label="${escapeHtml(t('close'))} (Esc)">
             <i data-lucide="x"></i>
           </button>
         </div>
@@ -41,6 +48,7 @@ export const Modal = {
       </div>
     `;
 
+    backdrop.querySelector('.modal-title').textContent = title == null ? '' : String(title);
     backdrop.addEventListener('click', e => { if (e.target === backdrop) close(id); });
     backdrop.querySelector('.modal-close-btn').addEventListener('click', () => close(id));
 
