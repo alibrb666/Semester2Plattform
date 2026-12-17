@@ -1,5 +1,5 @@
 import { State } from '../state.js';
-import { uuid, formatDuration, playSound, renderIcons } from '../util.js';
+import { uuid, formatDuration, playSound, renderIcons, escapeHtml, subjectVar } from '../util.js';
 import { Modal } from './modal.js';
 import { Toast } from './toast.js';
 import { launchConfetti } from './confetti.js';
@@ -305,9 +305,9 @@ export const SessionTracker = {
         <div class="subject-picker" id="ns-subject-picker">
           ${subjects.map(s => `
             <button class="subject-pick-btn${s.id === defaultSubj ? ' selected' : ''}"
-              data-subject="${s.id}" type="button"
-              style="--clr:var(--subject-${s.id})">
-              ${s.name}
+              data-subject="${escapeHtml(s.id)}" type="button"
+              style="--clr:${subjectVar(s.id)}">
+              ${escapeHtml(s.name)}
             </button>`).join('')}
         </div>
       </div>
@@ -361,21 +361,21 @@ export const SessionTracker = {
       const done = t.status === 'done';
       return `<div class="stop-task-row${done ? ' done' : ''}">
         <span class="stop-task-icon">${done ? '✓' : '○'}</span>
-        <span class="stop-task-title">${t.title}</span>
+        <span class="stop-task-title">${escapeHtml(t.title)}</span>
         <span class="stop-task-dur">${formatDuration(Math.round(t.durationSeconds || 0))}</span>
       </div>`;
     }).join('');
 
     const body = `
       <div class="stop-header">
-        <div class="stop-subject">${subject?.name || ''}</div>
+        <div class="stop-subject">${escapeHtml(subject?.name || '')}</div>
         <div class="stop-time num-display">${formatDuration(totalSecs, 'timer')}</div>
         <div class="stop-time-label">${t('Gesamt')}</div>
       </div>
       ${showTasks ? `<div class="field"><label>Tasks</label><div class="stop-task-list">${taskRows}</div></div>` : ''}
       <div class="field">
         <label for="stop-note">${t('Notiz')}</label>
-        <textarea class="textarea" id="stop-note" rows="3" placeholder="${t('Was hast du gemacht?')}" style="resize:none">${session.note || ''}</textarea>
+        <textarea class="textarea" id="stop-note" rows="3" placeholder="${t('Was hast du gemacht?')}" style="resize:none">${escapeHtml(session.note || '')}</textarea>
       </div>
       <div class="field">
         <label>${t('Tags')}</label>
@@ -529,14 +529,14 @@ export const SessionTracker = {
         const isActive = t.status === 'active';
         const isDone   = t.status === 'done';
         return `<div class="widget-task${isActive ? ' active' : ''}${isDone ? ' done' : ''}">
-          <button class="widget-task-switch" data-widget-action="switch-task" data-task-id="${t.id}"
+          <button class="widget-task-switch" data-widget-action="switch-task" data-task-id="${escapeHtml(t.id)}"
             type="button" title="Zu diesem Task wechseln" ${isDone ? 'disabled' : ''}>
             ${isActive ? '▶' : isDone ? '✓' : '○'}
           </button>
-          <span class="widget-task-title">${t.title}</span>
-          <span class="widget-task-time" data-task-timer="${t.id}">${formatDuration(elapsed, 'timer')}</span>
+          <span class="widget-task-title">${escapeHtml(t.title)}</span>
+          <span class="widget-task-time" data-task-timer="${escapeHtml(t.id)}">${formatDuration(elapsed, 'timer')}</span>
           ${!isDone ? `<button class="widget-task-done-btn" data-widget-action="done-task"
-            data-task-id="${t.id}" type="button" title="Als erledigt markieren">✓</button>` : ''}
+            data-task-id="${escapeHtml(t.id)}" type="button" title="Als erledigt markieren">✓</button>` : ''}
         </div>`;
       }).join('');
 
@@ -544,8 +544,8 @@ export const SessionTracker = {
         <div class="widget-active">
           <div class="widget-top">
             <div class="widget-subject-pill">
-              <div class="widget-dot" style="background:var(--subject-${s.subjectId})"></div>
-              <span>${subject?.name || ''}</span>
+              <div class="widget-dot" style="background:${subjectVar(s.subjectId)}"></div>
+              <span>${escapeHtml(subject?.name || '')}</span>
               ${paused ? `<span class="badge badge-warning" style="margin-left:auto">${t('Pause')}</span>` : ''}
             </div>
             <div class="widget-top-actions">
@@ -620,8 +620,9 @@ export const SessionTracker = {
       if (!this._session || this._session.status === 'paused') return;
 
       /* Update per-task displays */
+      const timerEls = [...(this._widget?.querySelectorAll('[data-task-timer]') || [])];
       this._session.tasks?.forEach(t => {
-        const el = this._widget?.querySelector(`[data-task-timer="${t.id}"]`);
+        const el = timerEls.find(x => x.dataset.taskTimer === String(t.id));
         if (el) el.textContent = formatDuration(getTaskElapsed(t), 'timer');
       });
 

@@ -1,6 +1,6 @@
 import { State } from '../state.js';
 import { formatDuration, sumDuration, getStreak, getWeekSessions, getWeekMonday,
-  addDays, isoDate, cssVar, renderIcons } from '../util.js';
+  addDays, isoDate, cssVar, renderIcons, escapeHtml, subjectVar } from '../util.js';
 import { translateDom } from '../i18n.js';
 
 let _charts = [];
@@ -68,7 +68,7 @@ export function renderStatistics(container) {
         </select>
         <select class="select" id="stats-subj" style="padding:6px 28px 6px 10px">
           <option value="all">Alle Fächer</option>
-          ${subjects.map(s => `<option value="${s.id}">${s.name}</option>`).join('')}
+          ${subjects.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('')}
         </select>
       </div>
 
@@ -125,13 +125,13 @@ function renderSubjectGoals(container, subjects, sessions, settings, weekMon) {
     const pct  = Math.min(100, Math.round(secs/goal*100));
     return `<div class="card subject-goal-card">
       <div class="subject-goal-header">
-        <div class="subject-goal-dot" style="background:var(--subject-${s.id})"></div>
-        <div class="subject-goal-name">${s.name}</div>
+        <div class="subject-goal-dot" style="background:${subjectVar(s.id)}"></div>
+        <div class="subject-goal-name">${escapeHtml(s.name)}</div>
       </div>
       <div class="subject-goal-val">${formatDuration(secs)}</div>
       <div class="subject-goal-target">Ziel: ${formatDuration(goal)} · ${pct}%</div>
       <div class="subject-goal-bar">
-        <div class="subject-goal-fill" style="width:${pct}%;background:var(--subject-${s.id})"></div>
+        <div class="subject-goal-fill" style="width:${pct}%;background:${subjectVar(s.id)}"></div>
       </div>
     </div>`;
   }).join('');

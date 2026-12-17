@@ -1,4 +1,5 @@
 // Minimal browser globals for unit tests running in Node.
+// Under the jsdom environment the real browser globals already exist and are kept.
 class MemoryStorage {
   constructor() { this.m = new Map(); }
   get length() { return this.m.size; }
@@ -8,11 +9,18 @@ class MemoryStorage {
   removeItem(k) { this.m.delete(k); }
   clear() { this.m.clear(); }
 }
-globalThis.localStorage = new MemoryStorage();
+const isBrowserEnv = typeof window !== 'undefined' && typeof document !== 'undefined';
+if (!isBrowserEnv || !globalThis.localStorage) globalThis.localStorage = new MemoryStorage();
 let online = true;
-Object.defineProperty(globalThis, 'navigator', {
-  configurable: true,
-  value: { get onLine() { return online; } }
-});
+if (!isBrowserEnv) {
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { get onLine() { return online; } }
+  });
+} else {
+  try {
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => online });
+  } catch { /* keep jsdom default */ }
+}
 globalThis.__setOnline = v => { online = v; };
 if (!globalThis.location) globalThis.location = { origin: 'https://app.example', pathname: '/', href: 'https://app.example/' };

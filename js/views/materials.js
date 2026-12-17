@@ -1,11 +1,23 @@
 import { State } from '../state.js';
-import { uuid, formatDateShort, renderIcons } from '../util.js';
+import { uuid, formatDateShort, renderIcons, escapeHtml, subjectVar, createPdfFrame } from '../util.js';
+import { supabaseUrlForCsp } from '../supabase.js';
 import { Modal } from '../components/modal.js';
 import { Toast } from '../components/toast.js';
 import { t, translateDom } from '../i18n.js';
 import { loadHistory, appendMessage, clearHistory, listConversations } from '../chatHistory.js';
 import { askAssistant } from '../assistant/rules.js';
 import { uploadPdfFile, getPdfPreviewUrl } from '../fileStorage.js';
+
+function openPdfPreview(title, url) {
+  const modal = Modal.open({ title, size: 'lg', body: '' });
+  const frame = createPdfFrame(url, supabaseUrlForCsp);
+  if (!frame) {
+    modal.close();
+    Toast.error('PDF Fehler', 'Ungültige PDF-Quelle.');
+    return;
+  }
+  modal.el.querySelector('.modal-body').append(frame);
+}
 
 export function renderMaterials(container) {
   const subjects = State.getSubjects();
@@ -56,35 +68,35 @@ export function renderMaterials(container) {
 
     list.innerHTML = groups.map(group => {
       const subjectName = group.subject?.name || 'Ohne Fach';
-      const subjectColor = group.subject ? `var(--subject-${group.subject.id})` : 'var(--text-tertiary)';
+      const subjectColor = group.subject ? subjectVar(group.subject.id) : 'var(--text-tertiary)';
       const materialPdfs = group.entries.filter(item => item.pdfAttachment?.dataUrl || item.pdfAttachment?.name);
       const subjectPdfs = group.subjectPdfs || [];
       return `<div class="card" style="padding:14px;margin-bottom:12px">
         <div class="section-header" style="margin-bottom:10px">
           <div class="section-title" style="display:flex;align-items:center;gap:8px">
             <span style="width:10px;height:10px;border-radius:50%;background:${subjectColor}"></span>
-            ${subjectName}
+            ${escapeHtml(subjectName)}
           </div>
         </div>
         <div style="margin-bottom:10px">
           <div style="font-size:12px;color:var(--text-tertiary);margin-bottom:6px">PDFs</div>
           ${(materialPdfs.length || subjectPdfs.length) ? `<div style="display:flex;flex-wrap:wrap;gap:6px">
-            ${materialPdfs.map(item => `<button class="btn btn-secondary btn-sm" type="button" data-pdf-preview-material="${item.id}">${escapeHtml(item.pdfAttachment?.name || item.title)}</button>`).join('')}
-            ${subjectPdfs.map((pdf, idx) => `<button class="btn btn-secondary btn-sm" type="button" data-pdf-preview-subject="${group.subject?.id || ''}" data-pdf-index="${idx}">${escapeHtml(pdf.name || `PDF ${idx + 1}`)}</button>`).join('')}
+            ${materialPdfs.map(item => `<button class="btn btn-secondary btn-sm" type="button" data-pdf-preview-material="${escapeHtml(item.id)}">${escapeHtml(item.pdfAttachment?.name || item.title)}</button>`).join('')}
+            ${subjectPdfs.map((pdf, idx) => `<button class="btn btn-secondary btn-sm" type="button" data-pdf-preview-subject="${escapeHtml(group.subject?.id || '')}" data-pdf-index="${idx}">${escapeHtml(pdf.name || `PDF ${idx + 1}`)}</button>`).join('')}
           </div>` : `<div style="font-size:12px;color:var(--text-tertiary)">Keine PDFs hochgeladen.</div>`}
         </div>
         <div>
           ${group.entries.map(item => {
             const typeLabel = item.kind === 'task' ? t('task') : t('material');
-            return `<div class="session-item" data-material-id="${item.id}" style="cursor:pointer">
+            return `<div class="session-item" data-material-id="${escapeHtml(item.id)}" style="cursor:pointer">
               <div class="session-color-bar" style="background:${subjectColor}"></div>
               <div class="session-info">
-                <div class="session-note">${item.title}</div>
-                <div class="session-subject">${typeLabel}${item.dueDate ? ` · ${formatDateShort(item.dueDate)}` : ''}</div>
-                ${item.note ? `<div class="session-note" style="font-size:12px;color:var(--text-tertiary)">${item.note}</div>` : ''}
+                <div class="session-note">${escapeHtml(item.title)}</div>
+                <div class="session-subject">${escapeHtml(typeLabel)}${item.dueDate ? ` · ${escapeHtml(formatDateShort(item.dueDate))}` : ''}</div>
+                ${item.note ? `<div class="session-note" style="font-size:12px;color:var(--text-tertiary)">${escapeHtml(item.note)}</div>` : ''}
               </div>
               <div class="session-meta">
-                ${item.pdfAttachment?.dataUrl ? `<button class="btn btn-secondary btn-sm" type="button" data-pdf-preview-material="${item.id}">PDF</button>` : ''}
+                ${item.pdfAttachment?.dataUrl ? `<button class="btn btn-secondary btn-sm" type="button" data-pdf-preview-material="${escapeHtml(item.id)}">PDF</button>` : ''}
               </div>
             </div>`;
           }).join('')}
@@ -114,11 +126,7 @@ export function renderMaterials(container) {
         Toast.error('PDF fehlt', 'Die Datei ist nicht mehr lokal verfügbar.');
         return;
       }
-      Modal.open({
-        title: item?.pdfAttachment?.name || 'PDF',
-        size: 'lg',
-        body: `<iframe src="${url}" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:10px"></iframe>`
-      });
+      openPdfPreview(item?.pdfAttachment?.name || 'PDF', url);
     });
   });
   list.querySelectorAll('[data-pdf-preview-subject]').forEach(btn => {
@@ -133,11 +141,7 @@ export function renderMaterials(container) {
         Toast.error('PDF fehlt', 'Die Datei ist nicht mehr lokal verfügbar.');
         return;
       }
-      Modal.open({
-        title: pdf.name || 'PDF',
-        size: 'lg',
-        body: `<iframe src="${url}" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:10px"></iframe>`
-      });
+      openPdfPreview(pdf.name || 'PDF', url);
     });
   });
 
@@ -149,7 +153,7 @@ function openCreateModal(subjects, onSave) {
   const body = `
     <div class="field">
       <label for="mat-subj">${t('Fach')}</label>
-      <select class="select" id="mat-subj">${subjects.map(s => `<option value="${s.id}">${s.name}</option>`).join('')}</select>
+      <select class="select" id="mat-subj">${subjects.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('')}</select>
     </div>
     <div class="field-row">
       <div class="field">
@@ -209,7 +213,6 @@ function openCreateModal(subjects, onSave) {
     if (!pdfFile) return finish(null);
     try {
       const uploaded = await uploadPdfFile({
-        userId: State.getUserId(),
         subjectId: modal.el.querySelector('#mat-subj')?.value || 'general',
         file: pdfFile
       });
@@ -231,11 +234,11 @@ function openDetail(item, subjects, onSave) {
   const modal = Modal.open({
     title: item.title,
     body: `<div class="detail-kv">
-      <div class="detail-kv-row"><span>${t('Fach')}</span><strong>${sub?.name || '—'}</strong></div>
+      <div class="detail-kv-row"><span>${t('Fach')}</span><strong>${escapeHtml(sub?.name || '—')}</strong></div>
       <div class="detail-kv-row"><span>${t('Kategorie')}</span><strong>${item.kind === 'task' ? t('task') : t('material')}</strong></div>
-      ${item.dueDate ? `<div class="detail-kv-row"><span>${t('Fällig am')}</span><strong>${formatDateShort(item.dueDate)}</strong></div>` : ''}
+      ${item.dueDate ? `<div class="detail-kv-row"><span>${t('Fällig am')}</span><strong>${escapeHtml(formatDateShort(item.dueDate))}</strong></div>` : ''}
     </div>
-    ${item.note ? `<div class="detail-description">${item.note}</div>` : ''}
+    ${item.note ? `<div class="detail-description">${escapeHtml(item.note)}</div>` : ''}
     ${(item.pdfAttachment?.dataUrl || item.pdfAttachment?.storagePath) ? `<div style="margin-top:12px"><button class="btn btn-secondary btn-sm" id="mat-preview-pdf">${t('PDF Vorschau')}</button></div>` : ''}`,
     footer: `<button class="btn btn-danger btn-sm" id="mat-del">${t('Löschen')}</button>
              <button class="btn btn-ghost btn-sm" id="mat-close">${t('Schließen')}</button>`
@@ -255,16 +258,8 @@ function openDetail(item, subjects, onSave) {
       Toast.error('PDF fehlt', 'Datei konnte nicht geladen werden.');
       return;
     }
-    Modal.open({
-      title: item.pdfAttachment.name || 'PDF',
-      size: 'lg',
-      body: `<iframe src="${url}" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:10px"></iframe>`
-    });
+    openPdfPreview(item.pdfAttachment.name || 'PDF', url);
   });
-}
-
-function escapeHtml(s) {
-  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function openAssistantChat() {

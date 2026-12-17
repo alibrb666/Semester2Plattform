@@ -1,7 +1,7 @@
 import { State } from '../state.js';
 import { Storage } from '../storage.js';
 import { Theme } from '../theme.js';
-import { renderIcons, setPhases, applySubjectColors, localeTag, resolveSubjectColorHex, escapeHtml, safeColor, safeIdent, createPdfFrame } from '../util.js';
+import { renderIcons, setPhases, applySubjectColors, localeTag, resolveSubjectColorHex, escapeHtml, safeColor, safeIdent, subjectVar, createPdfFrame } from '../util.js';
 import { supabaseUrlForCsp } from '../supabase.js';
 import { Toast } from '../components/toast.js';
 import { Modal } from '../components/modal.js';
@@ -30,7 +30,7 @@ export function renderSettings(container) {
               <div class="settings-row-label">Name</div>
               <div class="settings-row-sub">${t('profileNameSub')}</div>
             </div>
-            <input class="input" id="set-name" type="text" value="${settings.name||'Lukas'}" style="max-width:200px" />
+            <input class="input" id="set-name" type="text" value="${escapeHtml(settings.name||'Lukas')}" style="max-width:200px" />
           </div>
           <div class="settings-row">
             <div>
@@ -81,9 +81,9 @@ export function renderSettings(container) {
           <div style="display:flex;flex-direction:column;gap:8px">
             ${[...subjects].sort((a,b) => (a.examDate||'').localeCompare(b.examDate||'')).map(s => `
               <div style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-secondary)">
-                <div style="width:10px;height:10px;border-radius:50%;background:${resolveSubjectColorHex(s)};flex-shrink:0"></div>
-                <span style="flex:1">${s.name}</span>
-                <span style="font-family:var(--font-mono);font-size:12px;color:var(--text-tertiary)">${s.examDate ? new Date(s.examDate+'T12:00:00').toLocaleDateString(localeTag(),{day:'numeric',month:'short',year:'numeric'}) : '—'}</span>
+                <div style="width:10px;height:10px;border-radius:50%;background:${safeColor(resolveSubjectColorHex(s))};flex-shrink:0"></div>
+                <span style="flex:1">${escapeHtml(s.name)}</span>
+                <span style="font-family:var(--font-mono);font-size:12px;color:var(--text-tertiary)">${escapeHtml(s.examDate ? new Date(s.examDate+'T12:00:00').toLocaleDateString(localeTag(),{day:'numeric',month:'short',year:'numeric'}) : '—')}</span>
               </div>`).join('')}
           </div>
         </section>
@@ -111,13 +111,13 @@ export function renderSettings(container) {
             ${subjects.map(s => {
               const goalH = Math.round((settings.weeklyGoals?.[s.id]||360)/60);
               return `<div class="goal-slider-row">
-                <label class="goal-slider-label" for="goal-${s.id}">
-                  <div class="goal-slider-dot" style="background:var(--subject-${s.id})"></div>
-                  ${s.name.split(' ')[0]}
+                <label class="goal-slider-label" for="goal-${escapeHtml(s.id)}">
+                  <div class="goal-slider-dot" style="background:${subjectVar(s.id)}"></div>
+                  ${escapeHtml(String(s.name ?? '').split(' ')[0])}
                 </label>
-                <input class="goal-slider-input" id="goal-${s.id}" type="range" min="1" max="20" step="0.5"
-                  value="${goalH}" data-subj="${s.id}" />
-                <span class="goal-slider-val" id="goal-val-${s.id}">${goalH}h</span>
+                <input class="goal-slider-input" id="goal-${escapeHtml(s.id)}" type="range" min="1" max="20" step="0.5"
+                  value="${goalH}" data-subj="${escapeHtml(s.id)}" />
+                <span class="goal-slider-val" id="goal-val-${escapeHtml(s.id)}">${goalH}h</span>
               </div>`;
             }).join('')}
           </div>
@@ -277,12 +277,12 @@ function _buildSubjectCards(subjects) {
       : 'Kein Datum';
     return `
       <div class="subject-edit-card">
-        <div class="subject-edit-dot" style="background:${color}"></div>
+        <div class="subject-edit-dot" style="background:${safeColor(color)}"></div>
         <div class="subject-edit-info">
-          <div class="subject-edit-name">${_esc(s.name)}</div>
-          <div class="subject-edit-date">Klausur: ${dateLabel}</div>
+          <div class="subject-edit-name">${escapeHtml(s.name)}</div>
+          <div class="subject-edit-date">Klausur: ${escapeHtml(dateLabel)}</div>
         </div>
-        <button class="btn btn-secondary btn-sm" data-edit-subject="${s.id}" type="button">Bearbeiten</button>
+        <button class="btn btn-secondary btn-sm" data-edit-subject="${escapeHtml(s.id)}" type="button">Bearbeiten</button>
       </div>`;
   }).join('');
 }
@@ -303,12 +303,12 @@ function _buildPhasesEditor(settings) {
       <div class="field" style="margin:0">
         <label style="font-size:11px;color:var(--text-tertiary)">Von</label>
         <input class="input" type="date" id="phase-${r.startKey}"
-          value="${ph[r.startKey] || r.startDef}" style="font-size:12px;padding:5px 8px" />
+          value="${escapeHtml(ph[r.startKey] || r.startDef)}" style="font-size:12px;padding:5px 8px" />
       </div>
       <div class="field" style="margin:0">
         <label style="font-size:11px;color:var(--text-tertiary)">Bis</label>
         <input class="input" type="date" id="phase-${r.endKey}"
-          value="${ph[r.endKey] || r.endDef}" style="font-size:12px;padding:5px 8px" />
+          value="${escapeHtml(ph[r.endKey] || r.endDef)}" style="font-size:12px;padding:5px 8px" />
       </div>
     </div>`).join('');
 }
@@ -333,7 +333,6 @@ function _timezoneOptions(selected) {
   }).join('');
 }
 
-function _esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
 function _bindSettings(container, subjects) {
   /* Name & daily goal – save on blur */
@@ -378,8 +377,9 @@ function _bindSettings(container, subjects) {
 
   /* Goal sliders */
   subjects.forEach(s => {
-    const slider = container.querySelector(`#goal-${s.id}`);
-    const valEl  = container.querySelector(`#goal-val-${s.id}`);
+    // ids may contain arbitrary characters (imported data) -> no CSS selector interpolation
+    const slider = [...container.querySelectorAll('.goal-slider-input')].find(el => el.id === `goal-${s.id}`);
+    const valEl  = [...container.querySelectorAll('.goal-slider-val')].find(el => el.id === `goal-val-${s.id}`);
     if (!slider) return;
     slider.addEventListener('input', () => {
       const v = parseFloat(slider.value);
@@ -732,12 +732,12 @@ function _openSubjectModal(subj, isNew, container) {
   const body = `
     <div class="field">
       <label for="subj-name">Name *</label>
-      <input class="input" id="subj-name" type="text" value="${_esc(subj?.name || '')}"
+      <input class="input" id="subj-name" type="text" value="${escapeHtml(subj?.name || '')}"
         placeholder="z.B. Analysis" autocomplete="off" />
     </div>
     <div class="field">
       <label for="subj-exam">Klausurdatum</label>
-      <input class="input" id="subj-exam" type="date" value="${subj?.examDate || ''}" />
+      <input class="input" id="subj-exam" type="date" value="${escapeHtml(subj?.examDate || '')}" />
     </div>
     <div class="field-hint" style="font-size:12px;color:var(--text-tertiary)">
       Farbe wird automatisch pro Fach vergeben.
@@ -747,7 +747,7 @@ function _openSubjectModal(subj, isNew, container) {
       <input class="input" id="subj-pdfs" type="file" accept="application/pdf" multiple />
       <div id="subj-pdf-list" style="margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
     </div>
-    ${!isNew ? `<div class="field-hint" style="font-size:11px;color:var(--text-tertiary)">ID: <code>${subj?.id}</code> (intern, nicht änderbar)</div>` : ''}`;
+    ${!isNew ? `<div class="field-hint" style="font-size:11px;color:var(--text-tertiary)">ID: <code>${escapeHtml(subj?.id)}</code> (intern, nicht änderbar)</div>` : ''}`;
 
   const modal = Modal.open({
     title: isNew ? 'Fach hinzufügen' : 'Fach bearbeiten',
@@ -763,7 +763,7 @@ function _openSubjectModal(subj, isNew, container) {
   const renderDocs = () => {
     listEl.innerHTML = docs.length
       ? docs.map((d, i) => `<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;border:1px solid var(--border);padding:6px 8px;border-radius:8px">
-          <span style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_esc(d.name)}</span>
+          <span style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(d?.name)}</span>
           <span style="display:flex;gap:6px">
             <button class="btn btn-ghost btn-sm" type="button" data-pdf-open="${i}">Vorschau</button>
             <button class="btn btn-danger btn-sm" type="button" data-pdf-del="${i}">Löschen</button>
@@ -780,11 +780,14 @@ function _openSubjectModal(subj, isNew, container) {
             Toast.error('PDF fehlt', 'Datei konnte nicht geladen werden.');
             return;
           }
-          Modal.open({
-            title: file.name,
-            size: 'lg',
-            body: `<iframe src="${url}" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:10px"></iframe>`
-          });
+          const pdfModal = Modal.open({ title: file.name, size: 'lg', body: '' });
+          const frame = createPdfFrame(url, supabaseUrlForCsp);
+          if (!frame) {
+            pdfModal.close();
+            Toast.error('PDF Fehler', 'Ungültige PDF-Quelle.');
+            return;
+          }
+          pdfModal.el.querySelector('.modal-body').append(frame);
         })
         .catch(() => Toast.error('PDF Fehler', 'Vorschau fehlgeschlagen.'));
     }));
@@ -797,10 +800,9 @@ function _openSubjectModal(subj, isNew, container) {
   renderDocs();
   modal.el.querySelector('#subj-pdfs')?.addEventListener('change', async e => {
     const files = Array.from(e.target.files || []);
-    const userId = State.getUserId();
     for (const f of files) {
       try {
-        const uploaded = await uploadPdfFile({ userId, subjectId: subj?.id || _slugify(modal.el.querySelector('#subj-name')?.value || 'subject'), file: f });
+        const uploaded = await uploadPdfFile({ subjectId: subj?.id || _slugify(modal.el.querySelector('#subj-name')?.value || 'subject'), file: f });
         docs.push(uploaded);
       } catch (err) {
         const detail = err?.message ? ` (${err.message})` : '';

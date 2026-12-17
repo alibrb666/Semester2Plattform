@@ -1,5 +1,5 @@
 import { State } from '../state.js';
-import { uuid, formatDateShort, isReviewDue, reviewDates, renderIcons } from '../util.js';
+import { uuid, formatDateShort, isReviewDue, reviewDates, renderIcons, escapeHtml, safeIdent, subjectVar } from '../util.js';
 import { Modal } from '../components/modal.js';
 import { Toast } from '../components/toast.js';
 import { translateDom } from '../i18n.js';
@@ -52,16 +52,16 @@ export function renderErrors(container) {
     listEl.innerHTML = filtered.map(e => {
       const due = isReviewDue(e);
       const sub = subjects.find(s => s.id === e.subjectId);
-      return `<div class="error-list-item${_selectedId===e.id?' active':''}" data-id="${e.id}" role="button" tabindex="0">
-        <div class="error-bar" style="background:var(--subject-${e.subjectId})"></div>
+      return `<div class="error-list-item${_selectedId===e.id?' active':''}" data-id="${escapeHtml(e.id)}" role="button" tabindex="0">
+        <div class="error-bar" style="background:${subjectVar(e.subjectId)}"></div>
         <div class="error-item-info">
-          <div class="error-item-topic">${e.topic}</div>
+          <div class="error-item-topic">${escapeHtml(e.topic)}</div>
           <div class="error-item-sub">
-            ${sub?.name?.split(' ')[0] || ''} · ${formatDateShort(e.createdAt)}
+            ${escapeHtml(String(sub?.name ?? '').split(' ')[0])} · ${escapeHtml(formatDateShort(e.createdAt))}
             ${due ? '<div class="error-due-dot" title="Wiederholung fällig"></div>' : ''}
           </div>
         </div>
-        <span class="badge ${CAT_BADGES[e.category]||'badge-muted'}" style="font-size:10px;flex-shrink:0">${CAT_LABELS[e.category]||e.category}</span>
+        <span class="badge ${CAT_BADGES[e.category]||'badge-muted'}" style="font-size:10px;flex-shrink:0">${escapeHtml(CAT_LABELS[e.category]||e.category)}</span>
       </div>`;
     }).join('');
     renderIcons(listEl);
@@ -100,11 +100,11 @@ export function renderErrors(container) {
         <!-- List pane -->
         <div class="errors-list-pane">
           <div class="errors-list-header">
-            <input class="input" id="error-search" type="search" placeholder="Suchen…" value="${_search}" style="font-size:13px;padding:7px 10px" />
+            <input class="input" id="error-search" type="search" placeholder="Suchen…" value="${escapeHtml(_search)}" style="font-size:13px;padding:7px 10px" />
             <div style="display:flex;gap:8px">
               <select class="select" id="error-filter-subj" style="flex:1;font-size:12px;padding:5px 24px 5px 8px">
                 <option value="all">Alle Fächer</option>
-                ${subjects.map(s=>`<option value="${s.id}"${_filterSubj===s.id?' selected':''}>${s.name}</option>`).join('')}
+                ${subjects.map(s=>`<option value="${escapeHtml(s.id)}"${_filterSubj===s.id?' selected':''}>${escapeHtml(s.name)}</option>`).join('')}
               </select>
               <select class="select" id="error-filter-cat" style="flex:1;font-size:12px;padding:5px 24px 5px 8px">
                 <option value="all">Alle Typen</option>
@@ -142,23 +142,23 @@ function renderDetail(detailEl, entry, subjects) {
   const nextDue = reviewDates(entry);
   detailEl.innerHTML = `
     <div class="errors-detail-content">
-      <div class="detail-topic">${entry.topic}</div>
+      <div class="detail-topic">${escapeHtml(entry.topic)}</div>
       <div class="detail-meta">
-        <span class="subject-tag ${entry.subjectId}" style="background:var(--subject-${entry.subjectId}22);color:var(--subject-${entry.subjectId})">${sub?.name||''}</span>
-        <span class="badge ${CAT_BADGES[entry.category]||'badge-muted'}">${CAT_LABELS[entry.category]||entry.category}</span>
+        <span class="subject-tag ${safeIdent(entry.subjectId, '')}" style="background:var(--subject-${safeIdent(entry.subjectId, 'none')}22);color:${subjectVar(entry.subjectId)}">${escapeHtml(sub?.name||'')}</span>
+        <span class="badge ${CAT_BADGES[entry.category]||'badge-muted'}">${escapeHtml(CAT_LABELS[entry.category]||entry.category)}</span>
         <span style="font-size:12px;color:var(--text-tertiary)">${new Date(entry.createdAt).toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'})}</span>
-        ${entry.repeated > 0 ? `<span class="badge badge-warning">${entry.repeated}× wiederholt</span>` : ''}
+        ${entry.repeated > 0 ? `<span class="badge badge-warning">${escapeHtml(entry.repeated)}× wiederholt</span>` : ''}
         ${due ? `<span class="badge badge-danger" style="animation:pulse-border 2s infinite">Wiederholung fällig</span>` : ''}
       </div>
 
       ${entry.description ? `<div>
         <div class="detail-section-title">Fehler</div>
-        <div class="detail-description">${entry.description.replace(/\n/g,'<br>')}</div>
+        <div class="detail-description">${escapeHtml(entry.description).replace(/\n/g,'<br>')}</div>
       </div>` : ''}
 
       ${entry.resolution ? `<div>
         <div class="detail-section-title">Lösung / Merkhilfe</div>
-        <div class="detail-resolution">${entry.resolution.replace(/\n/g,'<br>')}</div>
+        <div class="detail-resolution">${escapeHtml(entry.resolution).replace(/\n/g,'<br>')}</div>
       </div>` : ''}
 
       ${entry.reviewedAt?.length ? `<div>
@@ -207,7 +207,7 @@ function openNewEntryModal(subjects, onSave) {
   const body = `
     <div class="field">
       <label for="ne-subject">Fach</label>
-      <select class="select" id="ne-subject">${subjects.map(s=>`<option value="${s.id}">${s.name}</option>`).join('')}</select>
+      <select class="select" id="ne-subject">${subjects.map(s=>`<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('')}</select>
     </div>
     <div class="field">
       <label for="ne-topic">Thema *</label>
@@ -263,11 +263,11 @@ function openEditModal(entry, subjects, onSave) {
   const body = `
     <div class="field">
       <label for="ee-subject">Fach</label>
-      <select class="select" id="ee-subject">${subjects.map(s=>`<option value="${s.id}"${s.id===entry.subjectId?' selected':''}>${s.name}</option>`).join('')}</select>
+      <select class="select" id="ee-subject">${subjects.map(s=>`<option value="${escapeHtml(s.id)}"${s.id===entry.subjectId?' selected':''}>${escapeHtml(s.name)}</option>`).join('')}</select>
     </div>
     <div class="field">
       <label for="ee-topic">Thema</label>
-      <input class="input" id="ee-topic" type="text" value="${entry.topic}" />
+      <input class="input" id="ee-topic" type="text" value="${escapeHtml(entry.topic)}" />
     </div>
     <div class="field">
       <label for="ee-cat">Kategorie</label>
@@ -275,11 +275,11 @@ function openEditModal(entry, subjects, onSave) {
     </div>
     <div class="field">
       <label for="ee-desc">Beschreibung</label>
-      <textarea class="textarea" id="ee-desc" rows="3">${entry.description||''}</textarea>
+      <textarea class="textarea" id="ee-desc" rows="3">${escapeHtml(entry.description||'')}</textarea>
     </div>
     <div class="field">
       <label for="ee-res">Lösung / Merkhilfe</label>
-      <textarea class="textarea" id="ee-res" rows="3">${entry.resolution||''}</textarea>
+      <textarea class="textarea" id="ee-res" rows="3">${escapeHtml(entry.resolution||'')}</textarea>
     </div>`;
 
   const modal = Modal.open({ title:'Eintrag bearbeiten', body,

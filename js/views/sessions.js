@@ -1,5 +1,6 @@
 import { State } from '../state.js';
-import { formatDuration, formatDateShort, isSameDay, renderIcons, sumDuration, localeTag } from '../util.js';
+import { formatDuration, formatDateShort, isSameDay, renderIcons, sumDuration, localeTag,
+  escapeHtml, safeColor, subjectVar } from '../util.js';
 import { Modal } from '../components/modal.js';
 import { Toast } from '../components/toast.js';
 import { translateDom } from '../i18n.js';
@@ -28,7 +29,10 @@ export function renderSessions(container) {
   const isArchivedSession = s => Boolean(s.subjectId) &&
     (archivedById.has(s.subjectId) || !activeSubjectIds.has(s.subjectId));
   const subjectForSession = s => subjects.find(x => x.id === s.subjectId) || archivedById.get(s.subjectId);
-  const subjectColor = s => subjectForSession(s)?.colorHex || `var(--subject-${s.subjectId})`;
+  const subjectColor = s => {
+    const hex = subjectForSession(s)?.colorHex;
+    return hex && safeColor(hex, '') === hex ? hex : subjectVar(s.subjectId);
+  };
 
   function getFiltered() {
     return sessions.filter(s => {
@@ -97,30 +101,30 @@ export function renderSessions(container) {
     let html = '';
     Object.entries(grps).forEach(([day, daySess]) => {
       const dayTotal = sumDuration(daySess);
-      html += `<div class="sessions-group-header">${day} · ${formatDuration(dayTotal)}</div>`;
+      html += `<div class="sessions-group-header">${escapeHtml(day)} · ${formatDuration(dayTotal)}</div>`;
       daySess.forEach(s => {
         const sub   = subjectForSession(s);
         const color = subjectColor(s);
         const t     = new Date(s.startedAt).toLocaleTimeString(localeTag(), { hour: '2-digit', minute: '2-digit' });
         const tsum  = taskSummary(s);
         const demo  = s.isDemo ? '<span class="badge badge-warning" style="font-size:10px">Demo</span>' : '';
-        html += `<div class="session-row" data-session-id="${s.id}" role="button" tabindex="0"
-            aria-label="${sub?.name} ${formatDuration(sessionSecondsTotal(s))}">
+        html += `<div class="session-row" data-session-id="${escapeHtml(s.id)}" role="button" tabindex="0"
+            aria-label="${escapeHtml(sub?.name)} ${formatDuration(sessionSecondsTotal(s))}">
           <div class="session-row-bar" style="background:${color}"></div>
           <div class="session-row-icon" style="background:color-mix(in srgb, ${color} 14%, transparent);color:${color}">
             <i data-lucide="timer"></i>
           </div>
           <div class="session-row-info">
-            <div class="session-row-subject">${sub?.name || s.subjectId || 'Allgemein'} ${isArchivedSession(s) ? '<span class="badge badge-muted" style="font-size:10px">Archiv</span>' : ''} ${demo}</div>
-            <div class="session-row-note">${s.note || 'Keine Notiz'}</div>
+            <div class="session-row-subject">${escapeHtml(sub?.name || s.subjectId || 'Allgemein')} ${isArchivedSession(s) ? '<span class="badge badge-muted" style="font-size:10px">Archiv</span>' : ''} ${demo}</div>
+            <div class="session-row-note">${escapeHtml(s.note || 'Keine Notiz')}</div>
           </div>
           <div class="session-row-tags">
-            ${(s.tags || []).map(tag => `<span class="badge badge-muted">${tag}</span>`).join('')}
+            ${(s.tags || []).map(tag => `<span class="badge badge-muted">${escapeHtml(tag)}</span>`).join('')}
           </div>
           <div class="session-row-rating">${s.rating ? '★'.repeat(s.rating) : ''}</div>
           ${tsum ? `<div class="session-row-tasks">${tsum}</div>` : ''}
           <div class="session-row-dur">${formatDuration(sessionSecondsTotal(s))}</div>
-          <div class="session-row-date">${t}</div>
+          <div class="session-row-date">${escapeHtml(t)}</div>
         </div>`;
       });
     });
@@ -149,7 +153,7 @@ export function renderSessions(container) {
           <select class="select" id="filter-subj" style="padding:6px 28px 6px 10px">
             <option value="all">Aktive Fächer</option>
             <option value="archive">Archiv</option>
-            ${subjects.map(s => `<option value="${s.id}">${s.name}</option>`).join('')}
+            ${subjects.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('')}
           </select>
         </div>
         <div class="filter-group">
@@ -203,14 +207,14 @@ function _showDetailModal(s, sub, d, container, onRefresh) {
             <div class="subject-picker" id="edit-subject-picker">
               ${subjects.map(sub2 => `
                 <button class="subject-pick-btn${sub2.id === session.subjectId ? ' selected' : ''}"
-                  data-subject="${sub2.id}" type="button"
-                  style="--clr:var(--subject-${sub2.id})">${sub2.name}</button>`).join('')}
+                  data-subject="${escapeHtml(sub2.id)}" type="button"
+                  style="--clr:${subjectVar(sub2.id)}">${escapeHtml(sub2.name)}</button>`).join('')}
             </div>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div class="field">
               <label for="edit-date">Datum</label>
-              <input class="input" id="edit-date" type="date" value="${session.startedAt.slice(0,10)}" />
+              <input class="input" id="edit-date" type="date" value="${escapeHtml(String(session.startedAt ?? '').slice(0,10))}" />
             </div>
             <div class="field">
               <label for="edit-time">Uhrzeit</label>
@@ -219,7 +223,7 @@ function _showDetailModal(s, sub, d, container, onRefresh) {
           </div>
           <div class="field">
             <label for="edit-note">Notiz</label>
-            <textarea class="textarea" id="edit-note" rows="3">${session.note || ''}</textarea>
+            <textarea class="textarea" id="edit-note" rows="3">${escapeHtml(session.note || '')}</textarea>
           </div>
           <div class="field">
             <label>Tags</label>
@@ -272,10 +276,10 @@ function _showDetailModal(s, sub, d, container, onRefresh) {
         </div>
       </div>
       ${session.note ? `<div class="field"><label>Notiz</label>
-        <div style="font-size:14px;color:var(--text-secondary)">${session.note}</div></div>` : ''}
+        <div style="font-size:14px;color:var(--text-secondary)">${escapeHtml(session.note)}</div></div>` : ''}
       ${session.tags?.length ? `<div class="field"><label>Tags</label>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          ${session.tags.map(t => `<span class="badge badge-muted">${t}</span>`).join('')}
+          ${session.tags.map(t => `<span class="badge badge-muted">${escapeHtml(t)}</span>`).join('')}
         </div></div>` : ''}
       ${showTasks ? `<div class="field"><label>Tasks</label>
         <div class="detail-task-list">
@@ -295,7 +299,7 @@ function _showDetailModal(s, sub, d, container, onRefresh) {
             return `<div class="detail-task-wrap">
             <div class="detail-task-row${done ? ' done' : ''}">
               <span class="detail-task-status">${done ? '✓' : '○'}</span>
-              <span class="detail-task-title">${t.title}</span>
+              <span class="detail-task-title">${escapeHtml(t.title)}</span>
               <span class="detail-task-dur">${formatDuration(Math.round(t.durationSeconds || 0))}</span>
             </div>
             ${segBlock}
@@ -399,7 +403,7 @@ function _showDetailModal(s, sub, d, container, onRefresh) {
     /* Read h:m:s for a given row id (single source of truth, m/s capped at 59) */
     const readRowSecs = (taskId) => {
       const part = (p) => Math.max(0, parseInt(
-        modal.el.querySelector(`.task-hms[data-part="${p}"][data-task-id="${taskId}"]`)?.value || '0', 10) || 0);
+        [...modal.el.querySelectorAll('.task-hms')].find(el => el.dataset.part === p && el.dataset.taskId === String(taskId))?.value || '0', 10) || 0);
       return part('h') * 3600 + Math.min(59, part('m')) * 60 + Math.min(59, part('s'));
     };
 
@@ -408,7 +412,7 @@ function _showDetailModal(s, sub, d, container, onRefresh) {
     let totalDur;
     if (updatedTasks.length) {
       updatedTasks = updatedTasks.map(t => {
-        const titleInp = modal.el.querySelector(`.task-title-input[data-task-id="${t.id}"]`);
+        const titleInp = [...modal.el.querySelectorAll('.task-title-input')].find(el => el.dataset.taskId === String(t.id));
         const title = (titleInp?.value || '').trim() || t.title;
         return { ...t, title, durationSeconds: readRowSecs(t.id) };
       });
@@ -495,16 +499,15 @@ function _buildEditableTask(task) {
   const h = Math.floor(ts / 3600);
   const m = Math.floor((ts % 3600) / 60);
   const s = ts % 60;
-  const safeTitle = String(task.title || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
   return `<div class="detail-task-row edit-task-row" style="flex-wrap:wrap;gap:8px;align-items:center">
     <span class="detail-task-status">${task.status === 'done' ? '✓' : '○'}</span>
-    <input class="input task-title-input" data-task-id="${task.id}" value="${safeTitle}" style="flex:1;min-width:140px" />
+    <input class="input task-title-input" data-task-id="${escapeHtml(task.id)}" value="${escapeHtml(task.title || '')}" style="flex:1;min-width:140px" />
     <div class="task-time-edit" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:12px;color:var(--text-tertiary)">
-      <input type="number" min="0" max="23" class="input task-hms" data-part="h" data-task-id="${task.id}" value="${h}" style="width:50px;padding:4px 6px" title="Stunden"/>
+      <input type="number" min="0" max="23" class="input task-hms" data-part="h" data-task-id="${escapeHtml(task.id)}" value="${h}" style="width:50px;padding:4px 6px" title="Stunden"/>
       <span>:</span>
-      <input type="number" min="0" max="59" class="input task-hms" data-part="m" data-task-id="${task.id}" value="${m}" style="width:50px;padding:4px 6px" title="Minuten"/>
+      <input type="number" min="0" max="59" class="input task-hms" data-part="m" data-task-id="${escapeHtml(task.id)}" value="${m}" style="width:50px;padding:4px 6px" title="Minuten"/>
       <span>:</span>
-      <input type="number" min="0" max="59" class="input task-hms" data-part="s" data-task-id="${task.id}" value="${s}" style="width:50px;padding:4px 6px" title="Sekunden"/>
+      <input type="number" min="0" max="59" class="input task-hms" data-part="s" data-task-id="${escapeHtml(task.id)}" value="${s}" style="width:50px;padding:4px 6px" title="Sekunden"/>
     </div>
   </div>`;
 }
