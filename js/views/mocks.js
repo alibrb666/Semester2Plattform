@@ -1,10 +1,23 @@
 import { State } from '../state.js';
-import { uuid, formatDateShort, renderIcons } from '../util.js';
+import { uuid, formatDateShort, renderIcons, escapeHtml, subjectVar, createPdfFrame } from '../util.js';
+import { supabaseUrlForCsp } from '../supabase.js';
+import { readPdfAsDataUrl } from '../fileStorage.js';
 import { Modal } from '../components/modal.js';
 import { Toast } from '../components/toast.js';
 import { t, translateDom } from '../i18n.js';
 
 let _charts = [];
+
+function openPdfPreview(name, url) {
+  const modal = Modal.open({ title: name || 'PDF', size: 'lg', body: '' });
+  const frame = createPdfFrame(url, supabaseUrlForCsp);
+  if (!frame) {
+    modal.close();
+    Toast.error('PDF Fehler', 'Ungültige PDF-Quelle.');
+    return;
+  }
+  modal.el.querySelector('.modal-body').append(frame);
+}
 
 function destroyCharts() {
   _charts.forEach(c => { try { c.destroy(); } catch {} });
@@ -56,22 +69,22 @@ function renderAll(container, subjects) {
 
   layout.innerHTML = subjects.map(s => {
     const mocks = allMocks.filter(m => m.subjectId === s.id).sort((a,b) => new Date(a.date)-new Date(b.date));
-    return `<div class="mocks-subject-section" id="mock-section-${s.id}">
+    return `<div class="mocks-subject-section" id="mock-section-${escapeHtml(s.id)}">
       <div class="mocks-subject-header">
-        <div class="mocks-subject-name" style="color:var(--subject-${s.id})">${s.name}</div>
+        <div class="mocks-subject-name" style="color:${subjectVar(s.id)}">${escapeHtml(s.name)}</div>
         <div class="mocks-count">${mocks.length} / 5 ${t('Mocks')}</div>
       </div>
       ${mocks.length ? `<div class="mocks-content">
         <div class="card" style="padding:12px">
-          <div class="mocks-chart-wrap"><canvas id="mock-chart-${s.id}"></canvas></div>
+          <div class="mocks-chart-wrap"><canvas id="mock-chart-${escapeHtml(s.id)}"></canvas></div>
         </div>
         <div class="card" style="padding:0;overflow:hidden">
-          <div class="mock-list" id="mock-list-${s.id}">
+          <div class="mock-list" id="mock-list-${escapeHtml(s.id)}">
             ${mocks.map((m,i) => buildMockItem(m,i,s)).join('')}
           </div>
         </div>
       </div>` : `<div class="card" style="padding:24px;text-align:center;color:var(--text-tertiary);font-size:13px">
-        ${t('noMocksSubject')} <button class="btn btn-ghost btn-sm" style="margin-left:8px" data-add-mock="${s.id}">${t('Eintragen')}</button>
+        ${t('noMocksSubject')} <button class="btn btn-ghost btn-sm" style="margin-left:8px" data-add-mock="${escapeHtml(s.id)}">${t('Eintragen')}</button>
       </div>`}
     </div>`;
   }).join('');
@@ -93,11 +106,7 @@ function renderAll(container, subjects) {
       e.stopPropagation();
       const mock = allMocks.find(m => m.id === btn.dataset.mockPdf);
       if (!mock?.pdfAttachment?.dataUrl) return;
-      Modal.open({
-        title: mock.pdfAttachment.name || 'PDF',
-        size: 'lg',
-        body: `<iframe src="${mock.pdfAttachment.dataUrl}" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:10px"></iframe>`
-      });
+      openPdfPreview(mock.pdfAttachment.name, mock.pdfAttachment.dataUrl);
     });
   });
   layout.querySelectorAll('[data-add-mock]').forEach(btn => {
@@ -108,16 +117,16 @@ function renderAll(container, subjects) {
 function buildMockItem(mock, i, subject) {
   const pct = Math.round(mock.score / mock.maxScore * 100);
   const grade = pct >= 92 ? '1.0' : pct >= 81 ? '2.0' : pct >= 67 ? '3.0' : pct >= 50 ? '4.0' : '5.0';
-  return `<div class="mock-item" data-mock-id="${mock.id}" role="button" tabindex="0" style="border-radius:0;border-left:none;border-right:none;border-top:none">
+  return `<div class="mock-item" data-mock-id="${escapeHtml(mock.id)}" role="button" tabindex="0" style="border-radius:0;border-left:none;border-right:none;border-top:none">
     <div class="mock-num">#${i+1}</div>
     <div class="mock-info">
-      <div class="mock-pct" style="color:var(--subject-${subject.id})">${pct}% · ${t('grade')} ~${grade}</div>
-      <div class="mock-date">${formatDateShort(mock.date)}</div>
-      ${mock.note ? `<div class="mock-note">${mock.note}</div>` : ''}
+      <div class="mock-pct" style="color:${subjectVar(subject.id)}">${pct}% · ${t('grade')} ~${grade}</div>
+      <div class="mock-date">${escapeHtml(formatDateShort(mock.date))}</div>
+      ${mock.note ? `<div class="mock-note">${escapeHtml(mock.note)}</div>` : ''}
     </div>
     <div class="mock-score-big">
-      ${mock.score}<span style="font-size:11px;color:var(--text-tertiary)">/${mock.maxScore}</span>
-      <button class="btn btn-ghost btn-sm" type="button" data-mock-pdf="${mock.id}" style="margin-top:6px" ${mock.pdfAttachment?.dataUrl ? '' : 'disabled'}>PDF</button>
+      ${escapeHtml(mock.score)}<span style="font-size:11px;color:var(--text-tertiary)">/${escapeHtml(mock.maxScore)}</span>
+      <button class="btn btn-ghost btn-sm" type="button" data-mock-pdf="${escapeHtml(mock.id)}" style="margin-top:6px" ${mock.pdfAttachment?.dataUrl ? '' : 'disabled'}>PDF</button>
     </div>
   </div>`;
 }
@@ -163,7 +172,7 @@ function openAddModal(subjects, onSave, prefillSubject) {
     <div class="field">
       <label for="am-subject">${t('Fach')}</label>
       <select class="select" id="am-subject">
-        ${subjects.map(s=>`<option value="${s.id}"${s.id===prefillSubject?' selected':''}>${s.name}</option>`).join('')}
+        ${subjects.map(s=>`<option value="${escapeHtml(s.id)}"${s.id===prefillSubject?' selected':''}>${escapeHtml(s.name)}</option>`).join('')}
       </select>
     </div>
     <div class="field-row">
@@ -221,10 +230,9 @@ function openAddModal(subjects, onSave, prefillSubject) {
       finish(null);
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => finish({ name: pdfFile.name, dataUrl: String(reader.result || '') });
-    reader.onerror = () => finish(null);
-    reader.readAsDataURL(pdfFile);
+    readPdfAsDataUrl(pdfFile)
+      .then(dataUrl => finish({ name: pdfFile.name, dataUrl }))
+      .catch(err => Toast.error('PDF ungültig', err?.message || 'Die Datei konnte nicht gelesen werden.'));
   });
 }
 
@@ -234,21 +242,17 @@ function openDetailModal(mock, subjects, onSave) {
   const modal = Modal.open({
     title: `${sub?.name} – ${t('Mock')}`,
     body:`<div style="text-align:center;padding:8px 0 16px">
-      <div style="font-family:var(--font-mono);font-size:48px;font-weight:700;color:var(--subject-${mock.subjectId})">${pct}%</div>
-      <div style="font-size:14px;color:var(--text-secondary)">${mock.score} / ${mock.maxScore} ${t('Punkte')} · ${formatDateShort(mock.date)}</div>
+      <div style="font-family:var(--font-mono);font-size:48px;font-weight:700;color:${subjectVar(mock.subjectId)}">${pct}%</div>
+      <div style="font-size:14px;color:var(--text-secondary)">${escapeHtml(mock.score)} / ${escapeHtml(mock.maxScore)} ${t('Punkte')} · ${escapeHtml(formatDateShort(mock.date))}</div>
     </div>
-    ${mock.note ? `<div class="detail-description">${mock.note}</div>` : ''}
+    ${mock.note ? `<div class="detail-description">${escapeHtml(mock.note)}</div>` : ''}
     ${mock.pdfAttachment?.dataUrl ? `<div style="margin-top:12px"><button class="btn btn-secondary btn-sm" id="md-preview-pdf">PDF Vorschau</button></div>` : ''}`,
     footer:`<button class="btn btn-danger btn-sm" id="md-del">${t('Löschen')}</button>
             <button class="btn btn-ghost btn-sm" id="md-close">${t('Schließen')}</button>`
   });
   modal.el.querySelector('#md-close')?.addEventListener('click', () => modal.close());
   modal.el.querySelector('#md-preview-pdf')?.addEventListener('click', () => {
-    Modal.open({
-      title: mock.pdfAttachment?.name || 'PDF',
-      size: 'lg',
-      body: `<iframe src="${mock.pdfAttachment?.dataUrl || ''}" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:10px"></iframe>`
-    });
+    openPdfPreview(mock.pdfAttachment?.name, mock.pdfAttachment?.dataUrl);
   });
   modal.el.querySelector('#md-del')?.addEventListener('click', () => {
     State.removeMock(mock.id);

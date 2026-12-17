@@ -1,0 +1,83 @@
+name: CI
+
+# Tests only. There is no deployment workflow any more: hosting is on the Dell server
+# (docker compose, see docs/deployment/DEPLOYMENT.md); GitHub Pages publishing was removed.
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=low
+      - run: npm test
+      - run: npm run test:buttons
+      - run: npm run build
+        env:
+          VITE_SUPABASE_URL: https://ci.supabase.co
+          VITE_SUPABASE_ANON_KEY: ci-anon-key
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/docker-smoke-test.sh
+
+  # Real Supabase stack (local, isolated – no production values) + app containers:
+  # RLS/cross-user/storage/auth e2e, then a full restore rehearsal including Auth.
+  staging-e2e:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash   # = bash -eo pipefail: any failing command or SQL error fails the job
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Start local Supabase, apply schema + migrations, start staging app
+        run: scripts/staging/staging.sh all
+      - name: E2E against the staging stack
+        run: |
+          set -a; . deploy/staging/.env.staging; set +a
+          STAGING_SUPABASE_URL=$VITE_SUPABASE_URL STAGING_ANON_KEY=$VITE_SUPABASE_ANON_KEY \
+          STAGING_APP_URL=http://127.0.0.1:8081 npx vitest run tests/e2e
+      - name: Restore rehearsal (manifest, dump, wipe, restore incl. auth, acceptance gate, re-apply migrations)
+        run: |
+          scripts/staging/staging.sh down
+          scripts/staging/restore-rehearsal.sh selftest
+      - name: Sign-in and data checks after restore
+        run: |
+          set -a; . deploy/staging/.env.staging; set +a
+          RESTORE_VERIFY=1 STAGING_SUPABASE_URL=$VITE_SUPABASE_URL STAGING_ANON_KEY=$VITE_SUPABASE_ANON_KEY \
+          npx vitest run tests/e2e
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker ps -a
+          docker compose -p semester2plattform-staging logs --no-color --tail 100 || true
+          docker logs --tail 80 supabase_auth_s2p-staging || true
+          docker logs --tail 80 supabase_db_s2p-staging || true
+      - name: Tear down
+        if: always()
+        run: scripts/staging/staging.sh destroy

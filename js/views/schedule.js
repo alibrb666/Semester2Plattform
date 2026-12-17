@@ -2,7 +2,7 @@ import { State } from '../state.js';
 import { Storage } from '../storage.js';
 import { uuid, getWeekMonday, getWeekDays, getDayName, isoDate, isSameDay,
   timeToMinutes, minutesToTime, snapMinutes, renderIcons, addDays, endOfDay, localeTag,
-  resolveSubjectColorHex } from '../util.js';
+  resolveSubjectColorHex, escapeHtml, safeColor, safeIdent, subjectVar } from '../util.js';
 import { Modal } from '../components/modal.js';
 import { Toast } from '../components/toast.js';
 import { SessionTracker } from '../components/sessionTracker.js';
@@ -45,7 +45,9 @@ function getDayTimeRange(events, blocks) {
 
 function getColor(subjectId, title) {
   if (!subjectId) return resolveSubjectColorHex({ name: title?.trim() });
-  return State.getSubject(subjectId)?.colorHex || `var(--subject-${subjectId}, var(--accent))`;
+  const hex = State.getSubject(subjectId)?.colorHex;
+  if (hex && safeColor(hex, '') === hex) return hex;
+  return `var(--subject-${safeIdent(subjectId, 'none')}, var(--accent))`;
 }
 
 /* ── Time helpers ──────────────────────────────────────── */
@@ -302,8 +304,8 @@ function _placeBlocks(container, weekDays) {
     el.dataset.blockId = block.id;
     styleScheduleBlock(el, top, Math.max(24, height), color, block.label, `${block.startTime}–${block.endTime}`);
     el.innerHTML = `
-      <div class="schedule-block-label">${block.label || ''}</div>
-      <div class="schedule-block-time">${block.startTime}–${block.endTime}</div>
+      <div class="schedule-block-label">${escapeHtml(block.label || '')}</div>
+      <div class="schedule-block-time">${escapeHtml(block.startTime)}–${escapeHtml(block.endTime)}</div>
       ${!block.locked ? '<div class="block-resize-handle" data-role="resize"></div>' : ''}`;
     col.appendChild(el);
   });
@@ -338,9 +340,9 @@ function _placeIcsEvents(container, weekDays) {
     el.dataset.icsId = ev.id;
     styleScheduleBlock(el, top, height, color, ev.title, `${st}–${en}`, ev.location);
     el.innerHTML = `
-      <div class="schedule-block-label">${ev.title || 'Termin'}</div>
-      <div class="schedule-block-time">${st}–${en}</div>
-      ${ev.location ? `<div class="schedule-block-location">${ev.location}</div>` : ''}`;
+      <div class="schedule-block-label">${escapeHtml(ev.title || 'Termin')}</div>
+      <div class="schedule-block-time">${escapeHtml(st)}–${escapeHtml(en)}</div>
+      ${ev.location ? `<div class="schedule-block-location">${escapeHtml(ev.location)}</div>` : ''}`;
     col.appendChild(el);
   });
 }
@@ -375,8 +377,8 @@ function _placeBlocksDay(container, dateObj) {
     el.dataset.blockId = block.id;
     styleScheduleBlock(el, top, Math.max(40, height), color, block.label, `${block.startTime}–${block.endTime}`);
     el.innerHTML = `
-      <div class="schedule-block-label">${block.label || ''}</div>
-      <div class="schedule-block-time">${block.startTime}–${block.endTime}</div>
+      <div class="schedule-block-label">${escapeHtml(block.label || '')}</div>
+      <div class="schedule-block-time">${escapeHtml(block.startTime)}–${escapeHtml(block.endTime)}</div>
       ${!block.locked ? '<div class="block-resize-handle" data-role="resize"></div>' : ''}`;
     col.appendChild(el);
   });
@@ -408,9 +410,9 @@ function _placeIcsEventsDay(container, dateObj) {
     el.dataset.icsId = ev.id;
     styleScheduleBlock(el, top, height, color, ev.title, `${st}–${en}`, ev.location);
     el.innerHTML = `
-      <div class="schedule-block-label">${ev.title || 'Termin'}</div>
-      <div class="schedule-block-time">${st}–${en}</div>
-      ${ev.location ? `<div class="schedule-block-location">${ev.location}</div>` : ''}`;
+      <div class="schedule-block-label">${escapeHtml(ev.title || 'Termin')}</div>
+      <div class="schedule-block-time">${escapeHtml(st)}–${escapeHtml(en)}</div>
+      ${ev.location ? `<div class="schedule-block-location">${escapeHtml(ev.location)}</div>` : ''}`;
     col.appendChild(el);
   });
 }
@@ -460,7 +462,7 @@ function _updateScheduleSyncBar(container) {
   const srcLabel = prefs.source === 'ics-file' ? 'Datei' : 'Live';
   bar.innerHTML = `
     <span class="sync-dot" aria-hidden="true"></span>
-    <span style="flex:1">${srcLabel} · ${n} Events · zuletzt ${t}${err}</span>
+    <span style="flex:1">${srcLabel} · ${escapeHtml(n)} Events · zuletzt ${escapeHtml(t)}${err}</span>
     <button type="button" class="btn btn-ghost btn-sm" id="sched-view-refresh">Aktualisieren</button>`;
   renderIcons(bar);
 
@@ -474,10 +476,10 @@ function _updateScheduleSyncBar(container) {
         State.patchSchedulePrefs({ lastSyncedAt: new Date().toISOString(), lastError: null, eventCount: evs.length });
         Storage.saveNow(State.get());
         Toast.success('Aktualisiert', `${evs.length} Termine`);
-      } catch {
-        State.patchSchedulePrefs({ lastError: 'SYNC' });
+      } catch (err) {
+        State.patchSchedulePrefs({ lastError: err?.code || 'SYNC' });
         Storage.saveNow(State.get());
-        Toast.error('Sync fehlgeschlagen', 'CORS möglich — nutze Datei-Upload.');
+        Toast.error('Sync fehlgeschlagen', scheduleSync.icsErrorMessage(err?.code));
       }
     } else {
       Toast.info('Kein Live-Kalender', 'Bitte in den Einstellungen eine ICS-URL verbinden.');
@@ -702,21 +704,21 @@ function openIcsDayDetailModal(icsId, subjects, container) {
     <div style="display:flex;flex-direction:column;gap:12px">
       <div style="display:flex;align-items:center;gap:10px">
         <i data-lucide="calendar" style="width:16px;height:16px;color:var(--text-tertiary);flex-shrink:0"></i>
-        <span style="font-size:14px;color:var(--text-secondary)">${dateLabel}</span>
+        <span style="font-size:14px;color:var(--text-secondary)">${escapeHtml(dateLabel)}</span>
       </div>
       <div style="display:flex;align-items:center;gap:10px">
         <i data-lucide="clock" style="width:16px;height:16px;color:var(--text-tertiary);flex-shrink:0"></i>
-        <span style="font-size:14px;color:var(--text-secondary)">${timeLabel}</span>
+        <span style="font-size:14px;color:var(--text-secondary)">${escapeHtml(timeLabel)}</span>
       </div>
       ${ev.location ? `
       <div style="display:flex;align-items:center;gap:10px">
         <i data-lucide="map-pin" style="width:16px;height:16px;color:var(--text-tertiary);flex-shrink:0"></i>
-        <span style="font-size:14px;color:var(--text-secondary)">${ev.location}</span>
+        <span style="font-size:14px;color:var(--text-secondary)">${escapeHtml(ev.location)}</span>
       </div>` : ''}
       ${subj ? `
       <div>
-        <span class="badge" style="background:var(--subject-${subj.id})22;color:var(--subject-${subj.id});padding:4px 12px;font-size:12px;border-radius:var(--r-md)">
-          ${subj.name}
+        <span class="badge" style="background:${subjectVar(subj.id)}22;color:${subjectVar(subj.id)};padding:4px 12px;font-size:12px;border-radius:var(--r-md)">
+          ${escapeHtml(subj.name)}
         </span>
       </div>` : ''}
     </div>`;
@@ -750,12 +752,12 @@ function openIcsSubjectModal(icsId, subjects, container) {
   const inferred  = scheduleSync.inferSubjectId(ev.title, ev.description);
   const cur       = overrides[icsId] || inferred || '';
   const body = `
-    <p style="font-size:13px;color:var(--text-secondary);margin-bottom:12px">${ev.title}</p>
+    <p style="font-size:13px;color:var(--text-secondary);margin-bottom:12px">${escapeHtml(ev.title)}</p>
     <div class="field">
       <label for="ics-subject">Fach zuordnen</label>
       <select class="select" id="ics-subject">
         <option value="">Nicht zugeordnet (Orange)</option>
-        ${subjects.map(s => `<option value="${s.id}"${cur === s.id ? ' selected' : ''}>${s.name}</option>`).join('')}
+        ${subjects.map(s => `<option value="${escapeHtml(s.id)}"${cur === s.id ? ' selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
       </select>
     </div>`;
   const modal = Modal.open({
@@ -782,21 +784,21 @@ function openBlockModal(block, subjects, weekDays, container, isNew = !block?.id
     <div class="field">
       <label for="blk-subject">Fach</label>
       <select class="select" id="blk-subject" ${readonly?'disabled':''}>
-        ${subjects.map(s => `<option value="${s.id}"${block?.subjectId===s.id?' selected':''}>${s.name}</option>`).join('')}
+        ${subjects.map(s => `<option value="${escapeHtml(s.id)}"${block?.subjectId===s.id?' selected':''}>${escapeHtml(s.name)}</option>`).join('')}
       </select>
     </div>
     <div class="field">
       <label for="blk-label">Bezeichnung</label>
-      <input class="input" id="blk-label" type="text" value="${block?.label||''}" placeholder="z.B. Lernblock" ${readonly?'readonly':''} />
+      <input class="input" id="blk-label" type="text" value="${escapeHtml(block?.label||'')}" placeholder="z.B. Lernblock" ${readonly?'readonly':''} />
     </div>
     <div class="field-row">
       <div class="field">
         <label for="blk-start">Start</label>
-        <input class="input" id="blk-start" type="time" value="${block?.startTime||'09:00'}" ${readonly?'readonly':''} />
+        <input class="input" id="blk-start" type="time" value="${escapeHtml(block?.startTime||'09:00')}" ${readonly?'readonly':''} />
       </div>
       <div class="field">
         <label for="blk-end">Ende</label>
-        <input class="input" id="blk-end" type="time" value="${block?.endTime||'11:00'}" ${readonly?'readonly':''} />
+        <input class="input" id="blk-end" type="time" value="${escapeHtml(block?.endTime||'11:00')}" ${readonly?'readonly':''} />
       </div>
     </div>
     ${!block?.date ? `<div class="field">

@@ -1,6 +1,6 @@
 import { State } from '../state.js';
 import { Storage } from '../storage.js';
-import { uuid, renderIcons } from '../util.js';
+import { uuid, renderIcons, escapeHtml, subjectVar } from '../util.js';
 import { Modal } from '../components/modal.js';
 import { Toast } from '../components/toast.js';
 import { translateDom } from '../i18n.js';
@@ -49,15 +49,15 @@ function _buildFilterPane(todos, subjects) {
 
   const bySubj = subjects.map(s => ({
     key: s.id,
-    label: s.name.split(' ')[0],
+    label: String(s.name ?? '').split(' ')[0],
     count: open.filter(t => t.subjectId === s.id).length
   }));
 
   return `
     <div class="todos-filter-section">
       ${base.map(f => `
-        <div class="todos-filter-item${_filter === f.key ? ' active' : ''}" data-filter="${f.key}">
-          <span>${f.label}</span>
+        <div class="todos-filter-item${_filter === f.key ? ' active' : ''}" data-filter="${escapeHtml(f.key)}">
+          <span>${escapeHtml(f.label)}</span>
           <span class="todos-filter-count">${f.count}</span>
         </div>`).join('')}
     </div>
@@ -65,8 +65,8 @@ function _buildFilterPane(todos, subjects) {
     <div class="todos-filter-section">
       <div class="todos-filter-section-label">Fach</div>
       ${bySubj.map(f => `
-        <div class="todos-filter-item${_filter === f.key ? ' active' : ''}" data-filter="${f.key}">
-          <span>${f.label}</span>
+        <div class="todos-filter-item${_filter === f.key ? ' active' : ''}" data-filter="${escapeHtml(f.key)}">
+          <span>${escapeHtml(f.label)}</span>
           <span class="todos-filter-count">${f.count}</span>
         </div>`).join('')}
     </div>
@@ -143,18 +143,18 @@ function _buildTodoItem(todo, subjects) {
   }
 
   return `
-    <div class="todo-item${todo.done ? ' done' : ''}" data-todo-id="${todo.id}">
-      <div class="todo-checkbox${todo.done ? ' checked' : ''}" data-todo-check="${todo.id}"
-        role="checkbox" aria-checked="${todo.done}" tabindex="0"></div>
+    <div class="todo-item${todo.done ? ' done' : ''}" data-todo-id="${escapeHtml(todo.id)}">
+      <div class="todo-checkbox${todo.done ? ' checked' : ''}" data-todo-check="${escapeHtml(todo.id)}"
+        role="checkbox" aria-checked="${escapeHtml(todo.done)}" tabindex="0"></div>
       <div class="todo-body">
-        <div class="todo-title">${_esc(todo.title)}</div>
+        <div class="todo-title">${escapeHtml(todo.title)}</div>
         <div class="todo-meta">
-          <div class="todo-priority-dot ${todo.priority || 'medium'}"></div>
-          ${dueLabel ? `<span class="todo-due ${dueClass}">${dueLabel}</span>` : ''}
-          ${subj ? `<span class="badge" style="background:var(--subject-${subj.id})22;color:var(--subject-${subj.id});font-size:10px;padding:2px 6px;border-radius:4px">${subj.name.split(' ')[0]}</span>` : ''}
+          <div class="todo-priority-dot ${escapeHtml(todo.priority || 'medium')}"></div>
+          ${dueLabel ? `<span class="todo-due ${dueClass}">${escapeHtml(dueLabel)}</span>` : ''}
+          ${subj ? `<span class="badge" style="background:${subjectVar(subj.id)}22;color:${subjectVar(subj.id)};font-size:10px;padding:2px 6px;border-radius:4px">${escapeHtml(String(subj.name ?? '').split(' ')[0])}</span>` : ''}
         </div>
       </div>
-      <button class="icon-btn" data-todo-menu="${todo.id}" aria-label="Optionen"
+      <button class="icon-btn" data-todo-menu="${escapeHtml(todo.id)}" aria-label="Optionen"
         style="opacity:.5;flex-shrink:0;width:28px;height:28px">
         <i data-lucide="more-horizontal"></i>
       </button>
@@ -255,7 +255,7 @@ function _openTodoModal(todo, subjects, container) {
   const body = `
     <div class="field">
       <label for="td-title">Titel *</label>
-      <input class="input" id="td-title" type="text" value="${_esc(todo?.title || '')}"
+      <input class="input" id="td-title" type="text" value="${escapeHtml(todo?.title || '')}"
         placeholder="Aufgabe beschreiben…" autocomplete="off" />
     </div>
     <div class="field">
@@ -263,11 +263,11 @@ function _openTodoModal(todo, subjects, container) {
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
         <button type="button" class="btn btn-sm${!todo?.subjectId ? ' btn-primary' : ' btn-secondary'}" data-sp="">Keins</button>
         ${subjects.map(s => `
-          <button type="button" class="btn btn-sm${todo?.subjectId === s.id ? ' btn-primary' : ' btn-secondary'}" data-sp="${s.id}">
-            ${s.name.split(' ')[0]}
+          <button type="button" class="btn btn-sm${todo?.subjectId === s.id ? ' btn-primary' : ' btn-secondary'}" data-sp="${escapeHtml(s.id)}">
+            ${escapeHtml(String(s.name ?? '').split(' ')[0])}
           </button>`).join('')}
       </div>
-      <input type="hidden" id="td-subject" value="${todo?.subjectId || ''}" />
+      <input type="hidden" id="td-subject" value="${escapeHtml(todo?.subjectId || '')}" />
     </div>
     <div class="field-row">
       <div class="field">
@@ -277,16 +277,16 @@ function _openTodoModal(todo, subjects, container) {
             `<button type="button" class="btn btn-sm${(todo?.priority||'medium') === v ? ' btn-primary' : ' btn-secondary'}" data-pp="${v}">${l}</button>`
           ).join('')}
         </div>
-        <input type="hidden" id="td-priority" value="${todo?.priority || 'medium'}" />
+        <input type="hidden" id="td-priority" value="${escapeHtml(todo?.priority || 'medium')}" />
       </div>
       <div class="field">
         <label for="td-due">Fällig am</label>
-        <input class="input" id="td-due" type="date" value="${todo?.dueDate || ''}" />
+        <input class="input" id="td-due" type="date" value="${escapeHtml(todo?.dueDate || '')}" />
       </div>
     </div>
     <div class="field">
       <label for="td-note">Notiz</label>
-      <textarea class="textarea" id="td-note" rows="2" placeholder="Optional…">${_esc(todo?.note || '')}</textarea>
+      <textarea class="textarea" id="td-note" rows="2" placeholder="Optional…">${escapeHtml(todo?.note || '')}</textarea>
     </div>`;
 
   const modal = Modal.open({
@@ -351,6 +351,5 @@ function _openTodoModal(todo, subjects, container) {
 /* ── Helpers ────────────────────────────────────────────── */
 function _today()      { return new Date().toISOString().slice(0, 10); }
 function _fmtDate(iso) { return new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { day:'numeric', month:'short' }); }
-function _esc(s)       { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
 export { _openTodoModal as openTodoModalFromDash };

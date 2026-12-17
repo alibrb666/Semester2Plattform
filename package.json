@@ -7,8 +7,13 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "npm run test:buttons",
-    "test:buttons": "node scripts/button-audit.mjs"
+    "api": "node --env-file-if-exists=.env.local server/index.js",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:db": "vitest run tests/db",
+    "test:api": "vitest run tests/api",
+    "test:buttons": "node scripts/button-audit.mjs",
+    "audit": "npm audit --audit-level=low"
   },
   "repository": {
     "type": "git",
@@ -22,9 +27,16 @@
   },
   "homepage": "https://github.com/alibrb666/Semester2Plattform#readme",
   "devDependencies": {
-    "vite": "^8.0.13"
+    "@electric-sql/pglite": "^0.3.16",
+    "jsdom": "^31.3.0",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.105.4"
+    "@supabase/supabase-js": "^2.120.1"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.9"
   }
 }

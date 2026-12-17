@@ -6,3 +6,16 @@ node_modules/
 dist/
 .vercel
 .env*.local
+
+# local env / secrets
+.env.*
+!.env.example
+*.dump
+*.sql.gz
+coverage/
+
+# staging (generated, local stack only)
+deploy/staging/.env.staging
+**/supabase/.temp/
+deploy/staging/supabase/.branches/
+!deploy/staging/.env.staging.example

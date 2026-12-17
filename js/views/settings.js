@@ -1,12 +1,15 @@
 import { State } from '../state.js';
+import { sanitizeImportedState } from '../lib/importValidation.js';
 import { Storage } from '../storage.js';
 import { Theme } from '../theme.js';
-import { renderIcons, setPhases, applySubjectColors, localeTag, resolveSubjectColorHex } from '../util.js';
+import { renderIcons, setPhases, applySubjectColors, localeTag, resolveSubjectColorHex, escapeHtml, safeColor, safeIdent, subjectVar, createPdfFrame } from '../util.js';
+import { supabaseUrlForCsp } from '../supabase.js';
 import { Toast } from '../components/toast.js';
 import { Modal } from '../components/modal.js';
 import * as scheduleSync from '../scheduleSync.js';
 import { t, setLanguage, LANGUAGES, translateDom } from '../i18n.js';
-import { Auth } from '../auth.js';
+import * as Sync from '../sync.js';
+import { findLegacyStates, buildLegacyExport, downloadJson } from '../legacyData.js';
 import { uploadPdfFile, getPdfPreviewUrl } from '../fileStorage.js';
 
 export function renderSettings(container) {
@@ -28,7 +31,7 @@ export function renderSettings(container) {
               <div class="settings-row-label">Name</div>
               <div class="settings-row-sub">${t('profileNameSub')}</div>
             </div>
-            <input class="input" id="set-name" type="text" value="${settings.name||'Lukas'}" style="max-width:200px" />
+            <input class="input" id="set-name" type="text" value="${escapeHtml(settings.name||'Lukas')}" style="max-width:200px" />
           </div>
           <div class="settings-row">
             <div>
@@ -79,9 +82,9 @@ export function renderSettings(container) {
           <div style="display:flex;flex-direction:column;gap:8px">
             ${[...subjects].sort((a,b) => (a.examDate||'').localeCompare(b.examDate||'')).map(s => `
               <div style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-secondary)">
-                <div style="width:10px;height:10px;border-radius:50%;background:${resolveSubjectColorHex(s)};flex-shrink:0"></div>
-                <span style="flex:1">${s.name}</span>
-                <span style="font-family:var(--font-mono);font-size:12px;color:var(--text-tertiary)">${s.examDate ? new Date(s.examDate+'T12:00:00').toLocaleDateString(localeTag(),{day:'numeric',month:'short',year:'numeric'}) : '—'}</span>
+                <div style="width:10px;height:10px;border-radius:50%;background:${safeColor(resolveSubjectColorHex(s))};flex-shrink:0"></div>
+                <span style="flex:1">${escapeHtml(s.name)}</span>
+                <span style="font-family:var(--font-mono);font-size:12px;color:var(--text-tertiary)">${escapeHtml(s.examDate ? new Date(s.examDate+'T12:00:00').toLocaleDateString(localeTag(),{day:'numeric',month:'short',year:'numeric'}) : '—')}</span>
               </div>`).join('')}
           </div>
         </section>
@@ -109,13 +112,13 @@ export function renderSettings(container) {
             ${subjects.map(s => {
               const goalH = Math.round((settings.weeklyGoals?.[s.id]||360)/60);
               return `<div class="goal-slider-row">
-                <label class="goal-slider-label" for="goal-${s.id}">
-                  <div class="goal-slider-dot" style="background:var(--subject-${s.id})"></div>
-                  ${s.name.split(' ')[0]}
+                <label class="goal-slider-label" for="goal-${escapeHtml(s.id)}">
+                  <div class="goal-slider-dot" style="background:${subjectVar(s.id)}"></div>
+                  ${escapeHtml(String(s.name ?? '').split(' ')[0])}
                 </label>
-                <input class="goal-slider-input" id="goal-${s.id}" type="range" min="1" max="20" step="0.5"
-                  value="${goalH}" data-subj="${s.id}" />
-                <span class="goal-slider-val" id="goal-val-${s.id}">${goalH}h</span>
+                <input class="goal-slider-input" id="goal-${escapeHtml(s.id)}" type="range" min="1" max="20" step="0.5"
+                  value="${goalH}" data-subj="${escapeHtml(s.id)}" />
+                <span class="goal-slider-val" id="goal-val-${escapeHtml(s.id)}">${goalH}h</span>
               </div>`;
             }).join('')}
           </div>
@@ -234,6 +237,8 @@ export function renderSettings(container) {
           </div>
         </section>
 
+        ${renderLegacySection()}
+
         <!-- Danger zone -->
         <section class="settings-section">
           <div class="settings-section-title">Gefahrenzone</div>
@@ -273,12 +278,12 @@ function _buildSubjectCards(subjects) {
       : 'Kein Datum';
     return `
       <div class="subject-edit-card">
-        <div class="subject-edit-dot" style="background:${color}"></div>
+        <div class="subject-edit-dot" style="background:${safeColor(color)}"></div>
         <div class="subject-edit-info">
-          <div class="subject-edit-name">${_esc(s.name)}</div>
-          <div class="subject-edit-date">Klausur: ${dateLabel}</div>
+          <div class="subject-edit-name">${escapeHtml(s.name)}</div>
+          <div class="subject-edit-date">Klausur: ${escapeHtml(dateLabel)}</div>
         </div>
-        <button class="btn btn-secondary btn-sm" data-edit-subject="${s.id}" type="button">Bearbeiten</button>
+        <button class="btn btn-secondary btn-sm" data-edit-subject="${escapeHtml(s.id)}" type="button">Bearbeiten</button>
       </div>`;
   }).join('');
 }
@@ -299,12 +304,12 @@ function _buildPhasesEditor(settings) {
       <div class="field" style="margin:0">
         <label style="font-size:11px;color:var(--text-tertiary)">Von</label>
         <input class="input" type="date" id="phase-${r.startKey}"
-          value="${ph[r.startKey] || r.startDef}" style="font-size:12px;padding:5px 8px" />
+          value="${escapeHtml(ph[r.startKey] || r.startDef)}" style="font-size:12px;padding:5px 8px" />
       </div>
       <div class="field" style="margin:0">
         <label style="font-size:11px;color:var(--text-tertiary)">Bis</label>
         <input class="input" type="date" id="phase-${r.endKey}"
-          value="${ph[r.endKey] || r.endDef}" style="font-size:12px;padding:5px 8px" />
+          value="${escapeHtml(ph[r.endKey] || r.endDef)}" style="font-size:12px;padding:5px 8px" />
       </div>
     </div>`).join('');
 }
@@ -329,20 +334,17 @@ function _timezoneOptions(selected) {
   }).join('');
 }
 
-function _esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
 function _bindSettings(container, subjects) {
   /* Name & daily goal – save on blur */
   container.querySelector('#set-name')?.addEventListener('blur', e => {
     const name = e.target.value.trim() || 'Lukas';
     State.updateSettings({ name });
-    Auth.updateLocalProfile({ name });
     Toast.success('Name gespeichert');
   });
   container.querySelector('#set-language')?.addEventListener('change', e => {
     const language = e.target.value || 'de';
     State.updateSettings({ language });
-    Auth.updateLocalProfile({ language });
     setLanguage(language);
     Storage.saveNow(State.get());
     Toast.success('Sprache gespeichert');
@@ -376,8 +378,9 @@ function _bindSettings(container, subjects) {
 
   /* Goal sliders */
   subjects.forEach(s => {
-    const slider = container.querySelector(`#goal-${s.id}`);
-    const valEl  = container.querySelector(`#goal-val-${s.id}`);
+    // ids may contain arbitrary characters (imported data) -> no CSS selector interpolation
+    const slider = [...container.querySelectorAll('.goal-slider-input')].find(el => el.id === `goal-${s.id}`);
+    const valEl  = [...container.querySelectorAll('.goal-slider-val')].find(el => el.id === `goal-val-${s.id}`);
     if (!slider) return;
     slider.addEventListener('input', () => {
       const v = parseFloat(slider.value);
@@ -461,23 +464,37 @@ function _bindSettings(container, subjects) {
 
   /* Export */
   container.querySelector('#btn-export')?.addEventListener('click', exportData);
+  bindLegacySection(container);
 
   /* Import */
   container.querySelector('#btn-import')?.addEventListener('change', e => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_BACKUP_BYTES) {
+      Toast.error('Wiederherstellung fehlgeschlagen', 'Die Datei ist zu groß (max. 25 MB).');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = ev => {
+    reader.onload = async ev => {
+      let data;
       try {
-        const raw = JSON.parse(ev.target.result);
-        const data = normalizeImportedState(raw);
-        State.init(data);
-        Storage.saveNow(data);
-        Toast.success('Backup wiederhergestellt', `${data.sessions.length} Sessions geladen`);
-        setTimeout(() => location.reload(), 150);
+        data = normalizeImportedState(JSON.parse(ev.target.result));
       } catch (err) {
-        Toast.error('Wiederherstellung fehlgeschlagen', err.message);
+        Toast.error('Wiederherstellung fehlgeschlagen', err instanceof SyntaxError ? 'Die Datei ist kein gültiges JSON.' : err.message);
+        return;
       }
+      State.init(data);
+      Storage.saveNow(data);
+      const uid = State.getUserId();
+      let summary = null;
+      if (uid) {
+        try { summary = await Sync.importState(data, uid); } catch (err) { console.warn('[Import] push', err?.message); }
+      }
+      Toast.success('Backup wiederhergestellt', summary
+        ? `${data.sessions.length} Sessions · ${summary.ok} übertragen, ${summary.queued} ausstehend, ${summary.rejected} abgelehnt`
+        : `${data.sessions.length} Sessions geladen`);
+      setTimeout(() => location.reload(), 1200);
     };
     reader.onerror = () => Toast.error('Wiederherstellung fehlgeschlagen', 'Datei konnte nicht gelesen werden.');
     reader.readAsText(file);
@@ -528,7 +545,8 @@ function _bindSettings(container, subjects) {
       return;
     }
     if (sp.lastError) {
-      el.innerHTML = '<span style="color:var(--danger)">Letzter Sync fehlgeschlagen (oft CORS). Bitte .ics-Datei hochladen.</span>';
+      el.innerHTML = '<span style="color:var(--danger)"></span>';
+      el.firstChild.textContent = `Letzter Sync fehlgeschlagen. ${scheduleSync.icsErrorMessage(sp.lastError)}`;
       return;
     }
     const n = cache.events?.length ?? sp.eventCount ?? 0;
@@ -600,10 +618,7 @@ function _bindSettings(container, subjects) {
         lastError: err.code || 'SYNC'
       });
       Storage.saveNow(State.get());
-      Toast.error(
-        'Sync fehlgeschlagen',
-        'CORS blockiert den Zugriff. Lade die .ics-Datei direkt hoch (Google Calendar → Einstellungen → Exportieren).'
-      );
+      Toast.error('Sync fehlgeschlagen', scheduleSync.icsErrorMessage(err?.code));
       updateLastSyncLabel();
       updateSchedStatus();
     } finally {
@@ -631,8 +646,14 @@ function _bindSettings(container, subjects) {
   container.querySelector('#sched-ics-file')?.addEventListener('change', async e => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > scheduleSync.MAX_ICS_FILE_BYTES) {
+      Toast.error('ICS ungültig', 'Die Datei ist zu groß (max. 5 MB).');
+      e.target.value = '';
+      return;
+    }
     try {
       const txt = await file.text();
+      if (!txt.includes('BEGIN:VCALENDAR')) throw new Error('Die Datei ist keine iCalendar-Datei.');
       const events = scheduleSync.parseIcsToEvents(txt, 'ics-file');
       scheduleSync.saveCache(events, new Date().toISOString());
       State.set({ scheduleBlocks: State.getBlocks().filter(b => !b.locked) });
@@ -647,7 +668,8 @@ function _bindSettings(container, subjects) {
       Toast.success('ICS eingelesen', `${events.length} Termine`);
       refreshSchedulePanels();
     } catch (err) {
-      Toast.error('ICS ungültig', err.message || String(err));
+      // parser messages can quote file content – never render them
+      Toast.error('ICS ungültig', 'Die Datei konnte nicht gelesen werden.');
     }
     e.target.value = '';
   });
@@ -693,10 +715,10 @@ function _bindSettings(container, subjects) {
       Toast.success('Synchronisiert', `${evs.length} Termine geladen`);
       updateLastSyncLabel();
       updateSchedStatus();
-    } catch {
-      State.patchSchedulePrefs({ lastError: 'SYNC' });
+    } catch (err) {
+      State.patchSchedulePrefs({ lastError: err?.code || 'SYNC' });
       Storage.saveNow(State.get());
-      Toast.error('Sync fehlgeschlagen', 'CORS möglich — nutze ICS-Datei-Upload als Fallback.');
+      Toast.error('Sync fehlgeschlagen', scheduleSync.icsErrorMessage(err?.code));
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Jetzt synchronisieren'; }
     }
@@ -711,12 +733,12 @@ function _openSubjectModal(subj, isNew, container) {
   const body = `
     <div class="field">
       <label for="subj-name">Name *</label>
-      <input class="input" id="subj-name" type="text" value="${_esc(subj?.name || '')}"
+      <input class="input" id="subj-name" type="text" value="${escapeHtml(subj?.name || '')}"
         placeholder="z.B. Analysis" autocomplete="off" />
     </div>
     <div class="field">
       <label for="subj-exam">Klausurdatum</label>
-      <input class="input" id="subj-exam" type="date" value="${subj?.examDate || ''}" />
+      <input class="input" id="subj-exam" type="date" value="${escapeHtml(subj?.examDate || '')}" />
     </div>
     <div class="field-hint" style="font-size:12px;color:var(--text-tertiary)">
       Farbe wird automatisch pro Fach vergeben.
@@ -726,7 +748,7 @@ function _openSubjectModal(subj, isNew, container) {
       <input class="input" id="subj-pdfs" type="file" accept="application/pdf" multiple />
       <div id="subj-pdf-list" style="margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
     </div>
-    ${!isNew ? `<div class="field-hint" style="font-size:11px;color:var(--text-tertiary)">ID: <code>${subj?.id}</code> (intern, nicht änderbar)</div>` : ''}`;
+    ${!isNew ? `<div class="field-hint" style="font-size:11px;color:var(--text-tertiary)">ID: <code>${escapeHtml(subj?.id)}</code> (intern, nicht änderbar)</div>` : ''}`;
 
   const modal = Modal.open({
     title: isNew ? 'Fach hinzufügen' : 'Fach bearbeiten',
@@ -742,7 +764,7 @@ function _openSubjectModal(subj, isNew, container) {
   const renderDocs = () => {
     listEl.innerHTML = docs.length
       ? docs.map((d, i) => `<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;border:1px solid var(--border);padding:6px 8px;border-radius:8px">
-          <span style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_esc(d.name)}</span>
+          <span style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(d?.name)}</span>
           <span style="display:flex;gap:6px">
             <button class="btn btn-ghost btn-sm" type="button" data-pdf-open="${i}">Vorschau</button>
             <button class="btn btn-danger btn-sm" type="button" data-pdf-del="${i}">Löschen</button>
@@ -759,11 +781,14 @@ function _openSubjectModal(subj, isNew, container) {
             Toast.error('PDF fehlt', 'Datei konnte nicht geladen werden.');
             return;
           }
-          Modal.open({
-            title: file.name,
-            size: 'lg',
-            body: `<iframe src="${url}" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:10px"></iframe>`
-          });
+          const pdfModal = Modal.open({ title: file.name, size: 'lg', body: '' });
+          const frame = createPdfFrame(url, supabaseUrlForCsp);
+          if (!frame) {
+            pdfModal.close();
+            Toast.error('PDF Fehler', 'Ungültige PDF-Quelle.');
+            return;
+          }
+          pdfModal.el.querySelector('.modal-body').append(frame);
         })
         .catch(() => Toast.error('PDF Fehler', 'Vorschau fehlgeschlagen.'));
     }));
@@ -776,10 +801,9 @@ function _openSubjectModal(subj, isNew, container) {
   renderDocs();
   modal.el.querySelector('#subj-pdfs')?.addEventListener('change', async e => {
     const files = Array.from(e.target.files || []);
-    const userId = State.getUserId();
     for (const f of files) {
       try {
-        const uploaded = await uploadPdfFile({ userId, subjectId: subj?.id || _slugify(modal.el.querySelector('#subj-name')?.value || 'subject'), file: f });
+        const uploaded = await uploadPdfFile({ subjectId: subj?.id || _slugify(modal.el.querySelector('#subj-name')?.value || 'subject'), file: f });
         docs.push(uploaded);
       } catch (err) {
         const detail = err?.message ? ` (${err.message})` : '';
@@ -831,6 +855,52 @@ function _openSubjectModal(subj, isNew, container) {
   });
 }
 
+const MAX_BACKUP_BYTES = 25 * 1024 * 1024;
+
+function renderLegacySection() {
+  const legacy = findLegacyStates(State.getUserId());
+  const dead = Sync.getDeadLetters().filter(d => d.userId === State.getUserId());
+  if (!legacy.length && !dead.length) return '';
+  const rows = legacy.map((l, i) => `
+    <div class="settings-row">
+      <div>
+        <div class="settings-row-label">${escapeHtml(l.name)}</div>
+        <div class="settings-row-sub">${l.sessions} Sessions · ${l.todos} Todos · ${l.subjects} Fächer${l.pendingSync ? ` · ${l.pendingSync} nicht synchronisiert` : ''}</div>
+      </div>
+      <button class="btn btn-secondary btn-sm" type="button" data-legacy-export="${i}"><i data-lucide="download"></i> ${escapeHtml(t('legacyExport'))}</button>
+    </div>`).join('');
+  return `
+    <section class="settings-section" id="settings-legacy-section">
+      ${legacy.length ? `<div class="settings-section-title">${escapeHtml(t('legacyDataTitle'))}</div>
+      <p class="settings-row-sub" style="margin-bottom:8px">${escapeHtml(t('legacyDataSub'))}</p>${rows}` : ''}
+      ${dead.length ? `<div class="settings-section-title" style="margin-top:12px">${escapeHtml(t('syncProblemsTitle'))}</div>
+      <div class="settings-row">
+        <div><div class="settings-row-sub">${escapeHtml(t('syncProblemsSub'))} (${dead.length})</div></div>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-deadletter-export"><i data-lucide="download"></i> ${escapeHtml(t('legacyExport'))}</button>
+      </div>` : ''}
+    </section>`;
+}
+
+function bindLegacySection(container) {
+  const legacy = findLegacyStates(State.getUserId());
+  container.querySelectorAll('[data-legacy-export]').forEach(btn => btn.addEventListener('click', () => {
+    const entry = legacy[Number(btn.dataset.legacyExport)];
+    if (!entry) return;
+    try {
+      const doc = buildLegacyExport(entry.storageKey);
+      downloadJson(doc, `lernplattform-altdaten-${new Date().toISOString().slice(0, 10)}.json`);
+      Toast.success('Altdaten exportiert', 'Über „Backup wiederherstellen“ kannst du sie in dein Konto importieren.');
+    } catch (err) {
+      Toast.error('Export fehlgeschlagen', err.message);
+    }
+  }));
+  container.querySelector('#btn-deadletter-export')?.addEventListener('click', () => {
+    const dead = Sync.getDeadLetters().filter(d => d.userId === State.getUserId());
+    downloadJson({ exportedAt: new Date().toISOString(), rejectedChanges: dead },
+      `lernplattform-abgelehnte-aenderungen-${new Date().toISOString().slice(0, 10)}.json`);
+  });
+}
+
 function exportData() {
   const data = {
     ...State.get(),
@@ -853,11 +923,11 @@ function exportData() {
 }
 
 function normalizeImportedState(input) {
-  if (!input || typeof input !== 'object') throw new Error('Ungültiges Backup-Format.');
-  const hasMinimumShape = Array.isArray(input.sessions) && Array.isArray(input.subjects) && input.settings && typeof input.settings === 'object';
-  if (!hasMinimumShape) throw new Error('Backup enthält keine gültigen Lerndaten.');
-  const version = Number(input.version || 0);
-  const migrated = version < 2 ? Storage.migrate({ ...input }, version) : input;
+  const { state: safe, dropped } = sanitizeImportedState(input);
+  const droppedTotal = Object.values(dropped).reduce((a, b) => a + b, 0);
+  if (droppedTotal) console.warn('[Import] dropped invalid entries:', dropped);
+  const version = Number(safe.version || 0);
+  const migrated = version < 2 ? Storage.migrate({ ...safe }, version) : safe;
   return {
     ...migrated,
     schedulePrefs: migrated.schedulePrefs || {

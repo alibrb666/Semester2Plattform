@@ -1,7 +1,7 @@
 import { State } from '../state.js';
 import { Router } from '../router.js';
 import { Theme } from '../theme.js';
-import { fuzzyMatch, renderIcons } from '../util.js';
+import { fuzzyMatch, renderIcons, escapeHtml } from '../util.js';
 import { SessionTracker } from './sessionTracker.js';
 import { t, translateDom } from '../i18n.js';
 
@@ -109,7 +109,7 @@ export const CommandPalette = {
     _selected = 0;
 
     if (!filtered.length) {
-      list.innerHTML = `<div class="cmd-empty">${t('Keine Ergebnisse für')} "${q}"</div>`;
+      list.innerHTML = `<div class="cmd-empty">${t('Keine Ergebnisse für')} "${escapeHtml(q)}"</div>`;
       translateDom(list);
       return;
     }
@@ -135,9 +135,9 @@ export const CommandPalette = {
   },
 
   _itemHtml(item) {
-    return `<div class="cmd-item" data-id="${item.id}" role="option">
-      <i data-lucide="${item.icon}"></i>
-      <span class="cmd-item-label">${item.label}</span>
+    return `<div class="cmd-item" data-id="${escapeHtml(item.id)}" role="option">
+      <i data-lucide="${escapeHtml(item.icon)}"></i>
+      <span class="cmd-item-label">${escapeHtml(item.label)}</span>
     </div>`;
   },
 

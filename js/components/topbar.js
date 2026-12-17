@@ -1,6 +1,6 @@
 import { State } from '../state.js';
 import { daysUntil, formatDuration, sumDuration, getSubjectSessions, renderIcons,
-  formatDateFull, formatTime } from '../util.js';
+  formatDateFull, formatTime, escapeHtml, subjectVar } from '../util.js';
 import { Modal } from './modal.js';
 import { t, translateDom } from '../i18n.js';
 
@@ -41,13 +41,13 @@ export const TopBar = {
       const urgent = days <= 7;
       const critical = days <= 2;
       const cls = critical ? 'critical' : urgent ? 'urgent' : '';
-      const subColor = `var(--subject-${s.id})`;
+      const subColor = subjectVar(s.id);
       return `
-        <button class="countdown-pill ${cls}" data-subject-id="${s.id}"
+        <button class="countdown-pill ${cls}" data-subject-id="${escapeHtml(s.id)}"
           style="border-left-color:${subColor}"
-          aria-label="${s.name}: ${t('Klausur in')} ${days} ${t(days === 1 ? 'Tag' : 'Tage')}">
-          <span class="pill-name">${s.name.split(' ')[0]}</span>
-          <span class="pill-days">${days}d</span>
+          aria-label="${escapeHtml(s.name)}: ${t('Klausur in')} ${escapeHtml(days)} ${t(days === 1 ? 'Tag' : 'Tage')}">
+          <span class="pill-name">${escapeHtml(String(s.name ?? '').split(' ')[0])}</span>
+          <span class="pill-days">${escapeHtml(days)}d</span>
           <span class="pill-hours">${formatDuration(totalSec)}</span>
         </button>`;
     }).join('');
@@ -75,8 +75,8 @@ export const TopBar = {
         <div style="display:flex;gap:24px;margin-bottom:20px;flex-wrap:wrap">
           <div class="card" style="flex:1;min-width:120px;text-align:center">
             <div class="stat-label">${t('Klausur in')}</div>
-            <div class="stat-value" style="font-size:36px;color:var(--subject-${subjectId})">${days}d</div>
-            <div class="card-sub">${formatDateFull(subject.examDate)}</div>
+            <div class="stat-value" style="font-size:36px;color:${subjectVar(subjectId)}">${escapeHtml(days)}d</div>
+            <div class="card-sub">${escapeHtml(formatDateFull(subject.examDate))}</div>
           </div>
           <div class="card" style="flex:1;min-width:120px;text-align:center">
             <div class="stat-label">${t('Gelernt gesamt')}</div>
@@ -94,10 +94,10 @@ export const TopBar = {
         <div class="section-title" style="margin-bottom:12px">${t('Letzte Sessions')}</div>
         ${sessions.length ? sessions.map(s => `
           <div class="session-item" style="margin-bottom:6px">
-            <div class="session-color-bar" style="background:var(--subject-${subjectId})"></div>
+            <div class="session-color-bar" style="background:${subjectVar(subjectId)}"></div>
             <div class="session-info">
-              <div class="session-note">${s.note || t('Keine Notiz')}</div>
-              <div class="session-subject">${formatDateFull(s.startedAt)} · ${formatTime(s.startedAt)}</div>
+              <div class="session-note">${escapeHtml(s.note || t('Keine Notiz'))}</div>
+              <div class="session-subject">${escapeHtml(formatDateFull(s.startedAt))} · ${escapeHtml(formatTime(s.startedAt))}</div>
             </div>
             <div class="session-meta">
               <div class="session-duration">${formatDuration(s.durationSeconds)}</div>

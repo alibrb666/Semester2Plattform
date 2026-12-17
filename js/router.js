@@ -1,4 +1,4 @@
-import { renderIcons } from './util.js';
+import { renderIcons, escapeHtml } from './util.js';
 import { t, translateDom } from './i18n.js';
 
 const _routes = {};
@@ -55,7 +55,7 @@ export const Router = {
         view.innerHTML = `<div class="view" style="padding:24px;max-width:560px">
           <div class="view-title" style="color:var(--danger)">${t('Ansicht konnte nicht geladen werden')}</div>
           <p style="color:var(--text-secondary);font-size:14px;margin-top:12px;line-height:1.5">
-            ${t('Route')} "${name}" ${t('ist fehlgeschlagen')}: <code style="font-size:12px;word-break:break-all">${String(err?.message || err)}</code>
+            ${t('Route')} "${escapeHtml(name)}" ${t('ist fehlgeschlagen')}: <code style="font-size:12px;word-break:break-all">${escapeHtml(String(err?.message || err))}</code>
           </p>
           <p style="color:var(--text-tertiary);font-size:13px;margin-top:16px">
             ${t('Bitte die Browser-Konsole öffnen (Safari: Entwickler → Konsole anzeigen) und die Seite mit')} <strong>⌘R</strong> ${t('neu laden.')}
@@ -66,7 +66,7 @@ export const Router = {
       console.error('[Router] missing render for route:', name, 'registered:', Object.keys(_routes));
       view.innerHTML = `<div class="view" style="padding:24px;max-width:560px">
         <div class="view-title" style="color:var(--danger)">${t('Interner Router-Fehler')}</div>
-        <p style="color:var(--text-secondary);font-size:14px;margin-top:12px">${t('Keine Render-Funktion für')} "${name}".</p>
+        <p style="color:var(--text-secondary);font-size:14px;margin-top:12px">${t('Keine Render-Funktion für')} "${escapeHtml(name)}".</p>
       </div>`;
     }
     _listeners.forEach(fn => fn(name));

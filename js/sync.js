@@ -1,5 +1,6 @@
 import { supabase } from './supabase.js';
 import * as scheduleSync from './scheduleSync.js';
+import { subjectRowId } from './lib/ids.js';
 
 const COLOR_MAP = {
   'var(--subject-klr)':  '#10B981',
@@ -7,9 +8,14 @@ const COLOR_MAP = {
   'var(--subject-prog)': '#06B6D4',
   'var(--subject-kbs)':  '#F59E0B'
 };
-function resolveColor(c) { return COLOR_MAP[c] || c || '#8B5CF6'; }
+function resolveColor(c) {
+  const v = COLOR_MAP[c] || c;
+  return /^#[0-9a-f]{6}$/i.test(String(v || '')) ? v : '#8B5CF6';
+}
 
 const QUEUE_KEY = 'learn.sync_queue';
+const DEAD_LETTER_KEY = 'learn.sync_deadletter';
+const MAX_ATTEMPTS = 8;
 const APP_DATA_KEY = '__appData';
 
 function noRows(error) {
@@ -21,7 +27,24 @@ function assertOk(response, context, options = {}) {
   const { error } = response || {};
   if (!error) return response?.data ?? null;
   if (allowNoRows && noRows(error)) return null;
-  throw new Error(`[Sync:${context}] ${error.message || 'Unbekannter Supabase-Fehler'}`);
+  const err = new Error(`[Sync:${context}] ${error.message || 'Unbekannter Supabase-Fehler'}`);
+  err.code = error.code || null;
+  err.status = error.status || null;
+  throw err;
+}
+
+/**
+ * Errors that will not go away by retrying: RLS/permission (42501), constraint and
+ * input errors (23xxx, 22xxx) and 4xx responses other than auth/timeouts/rate limits.
+ * Those entries are moved to the dead-letter list instead of being retried forever.
+ * Network errors, 5xx and expired JWTs (PGRST301/303) stay in the queue.
+ */
+export function isPermanentSyncError(err) {
+  const code = String(err?.code || '');
+  if (code === '42501' || code.startsWith('23') || code.startsWith('22')) return true;
+  if (code === 'PGRST301' || code === 'PGRST303') return false;
+  const status = Number(err?.status || 0);
+  return status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 }
 
 /* ── Offline queue ─────────────────────────────────────────── */
@@ -31,6 +54,18 @@ function getQueue() {
 function saveQueue(q) {
   try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch {}
 }
+export function getDeadLetters() {
+  try { return JSON.parse(localStorage.getItem(DEAD_LETTER_KEY) || '[]'); } catch { return []; }
+}
+function addDeadLetter(entry, err) {
+  // Never dropped silently: kept locally so the data can be exported or retried later.
+  const dl = getDeadLetters();
+  dl.push({ ...entry, failedAt: Date.now(), error: { code: err?.code || null, status: err?.status || null } });
+  try { localStorage.setItem(DEAD_LETTER_KEY, JSON.stringify(dl)); } catch {}
+}
+export function pendingCount(userId) {
+  return getQueue().filter(e => !userId || e.userId === userId).length;
+}
 function enqueue(entry, userId) {
   const q = getQueue();
   q.push({ ...entry, userId, qid: crypto.randomUUID(), ts: Date.now() });
@@ -38,7 +73,6 @@ function enqueue(entry, userId) {
 }
 
 async function processEntry(entry, userId) {
-  userId = entry.userId || userId;
   const { type, data } = entry;
   switch (type) {
     case 'upsert-session':     assertOk(await supabase.from('sessions').upsert(sessionToRow(data, userId)), type); break;
@@ -58,20 +92,47 @@ async function processEntry(entry, userId) {
   }
 }
 
-export async function flushQueue(userId) {
-  if (!navigator.onLine || !userId) return;
-  const q = getQueue();
-  if (!q.length) return;
-  const remaining = [];
-  for (const entry of q) {
-    if (entry.userId && entry.userId !== userId) {
-      remaining.push(entry);
-      continue;
+let _flushing = null;
+
+/**
+ * Replays queued writes of the signed-in user in order. Entries of other identities
+ * (e.g. the removed legacy profiles) are left untouched and never sent with the
+ * current session. Returns { sent, failed, deadLettered }.
+ */
+export function flushQueue(userId) {
+  if (_flushing) return _flushing;
+  _flushing = (async () => {
+    const summary = { sent: 0, failed: 0, deadLettered: 0 };
+    if (!navigator.onLine || !userId) return summary;
+    const q = getQueue();
+    if (!q.length) return summary;
+    const remaining = [];
+    for (const entry of q) {
+      if (entry.userId !== userId) {
+        remaining.push(entry);
+        continue;
+      }
+      try {
+        await processEntry(entry, userId);
+        summary.sent++;
+      } catch (err) {
+        const attempts = (entry.attempts || 0) + 1;
+        if (isPermanentSyncError(err) || attempts >= MAX_ATTEMPTS) {
+          addDeadLetter({ ...entry, attempts }, err);
+          summary.deadLettered++;
+        } else {
+          remaining.push({ ...entry, attempts });
+          summary.failed++;
+        }
+      }
     }
-    try { await processEntry(entry, userId); }
-    catch { remaining.push(entry); }
-  }
-  saveQueue(remaining);
+    // Entries enqueued while flushing were appended to storage – keep them.
+    const knownIds = new Set(q.map(e => e.qid));
+    const added = getQueue().filter(e => !knownIds.has(e.qid));
+    saveQueue([...remaining, ...added]);
+    return summary;
+  })().finally(() => { _flushing = null; });
+  return _flushing;
 }
 
 /* ── Row mappers: state → Supabase ────────────────────────── */
@@ -133,21 +194,6 @@ function mockToRow(m, userId) {
     note: m.note || m.notes || '',
     is_demo: m.isDemo || false
   };
-}
-
-function shortHash(input) {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, '0');
-}
-
-function subjectRowId(s, userId) {
-  const base = String(userId || '').replace(/-/g, '').padEnd(32, '0').slice(0, 24);
-  const hex = `${base}${shortHash(s.id || s.slug || s.name || 'subject')}`;
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 function subjectToRow(s, userId) {
@@ -232,14 +278,20 @@ function rowToMock(r) {
   };
 }
 
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const SLUG_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+// Values from the database are treated as untrusted: colours and slugs end up in
+// style attributes / CSS custom-property names.
 function rowToSubject(r) {
-  const slug = r.slug || r.id;
+  const slug = String(r.slug || r.id || '');
+  const colorHex = HEX_COLOR_RE.test(String(r.color_hex || '')) ? r.color_hex : null;
   return {
     id: slug,
     name: r.name || '',
-    colorHex: r.color_hex || null,
+    colorHex,
     examDate: r.exam_date || null,
-    color: r.color_hex ? r.color_hex : `var(--subject-${slug})`
+    color: colorHex || `var(--subject-${SLUG_RE.test(slug) ? slug : 'none'})`
   };
 }
 
@@ -297,26 +349,26 @@ function buildAppData(state) {
   };
 }
 
+// Profiles are created by the database trigger on sign-up; clients may only UPDATE
+// name/settings/updated_at of their own row (column-level grant + RLS).
+function updateProfile(userId, name, settings) {
+  return supabase.from('profiles').update({
+    name: String(name || '').slice(0, 80),
+    settings,
+    updated_at: new Date().toISOString()
+  }).eq('id', userId);
+}
+
 async function upsertProfileSettings(userId, settings) {
   const current = await supabase.from('profiles').select('settings').eq('id', userId).single();
   const currentData = assertOk(current, 'profile-settings:select', { allowNoRows: true });
   const appData = currentData?.settings?.[APP_DATA_KEY] || {};
-  assertOk(await supabase.from('profiles').upsert({
-    id: userId,
-    name: settings.name || '',
-    settings: { ...settings, [APP_DATA_KEY]: appData },
-    updated_at: new Date().toISOString()
-  }), 'profile-settings:upsert');
+  assertOk(await updateProfile(userId, settings.name, { ...settings, [APP_DATA_KEY]: appData }), 'profile-settings:update');
 }
 
 async function upsertProfileState(userId, state) {
   const settings = state.settings || {};
-  assertOk(await supabase.from('profiles').upsert({
-    id: userId,
-    name: settings.name || '',
-    settings: { ...settings, [APP_DATA_KEY]: buildAppData(state) },
-    updated_at: new Date().toISOString()
-  }), 'profile-state:upsert');
+  assertOk(await updateProfile(userId, settings.name, { ...settings, [APP_DATA_KEY]: buildAppData(state) }), 'profile-state:update');
 }
 
 /* ── Load all data ─────────────────────────────────────────── */
@@ -445,39 +497,79 @@ export const deleteError   = (id, uid) => push('delete-error', { id }, uid);
 export const deleteMock    = (id, uid) => push('delete-mock', { id }, uid);
 export const deleteSubject = (id, uid) => push('delete-subject', { id }, uid);
 
-/* ── Migration: push existing localStorage data ────────────── */
+/* ── Offline edits on top of the server state ──────────────── */
+const PENDING_TARGETS = {
+  session: 'sessions', todo: 'todos', error: 'errorLog', mock: 'mocks', review: 'weeklyReviews', subject: 'subjects'
+};
+
+/**
+ * Re-applies writes that are still queued for this user (offline or failed) onto a
+ * freshly loaded server state, in queue order. Without this, a reload while offline
+ * edits are pending would hide them until they reach the server.
+ */
+export function applyPendingToState(state, userId, queue = getQueue()) {
+  const next = { ...state };
+  for (const entry of queue) {
+    if (entry?.userId !== userId) continue;
+    const m = /^(upsert|delete)-(session|todo|error|mock|review|subject)$/.exec(entry.type || '');
+    if (!m) continue;
+    const key = PENDING_TARGETS[m[2]];
+    const list = Array.isArray(next[key]) ? next[key] : [];
+    const id = entry.data?.id;
+    if (!id) continue;
+    if (m[1] === 'delete') next[key] = list.filter(x => x?.id !== id);
+    else next[key] = list.some(x => x?.id === id)
+      ? list.map(x => (x?.id === id ? { ...x, ...entry.data } : x))
+      : [...list, entry.data];
+  }
+  return next;
+}
+
+/* ── Push the whole local state (login, before sign-out) ───── */
+// Tolerant: one rejected row must not abort the rest (see importState).
 export async function migrateLocalData(localState, userId) {
+  return importState(localState, userId);
+}
+
+/**
+ * Pushes an imported backup item by item. A failing item (e.g. an id that still
+ * belongs to a legacy owner in the database and is therefore rejected by RLS) does
+ * not abort the import: transient failures are queued, permanent ones dead-lettered.
+ */
+export async function importState(state, userId) {
+  const entries = [
+    ...(state.subjects || []).map(d => ({ type: 'upsert-subject', data: d })),
+    ...(state.sessions || []).filter(s => !s.isDemo).map(d => ({ type: 'upsert-session', data: d })),
+    ...(state.todos || []).map(d => ({ type: 'upsert-todo', data: d })),
+    ...(state.errorLog || []).filter(e => !e.isDemo).map(d => ({ type: 'upsert-error', data: d })),
+    ...(state.mocks || []).filter(m => !m.isDemo).map(d => ({ type: 'upsert-mock', data: d })),
+    ...(state.weeklyReviews || []).map(d => ({ type: 'upsert-review', data: d })),
+    { type: 'upsert-profile-data', data: state }
+  ];
+  const result = { ok: 0, queued: 0, rejected: 0 };
   setSyncing(true);
   try {
-    const batches = [
-      ...(localState.sessions || []).filter(s => !s.isDemo).map(s => () => supabase.from('sessions').upsert(sessionToRow(s, userId))),
-      ...(localState.todos    || []).map(t => () => supabase.from('todos').upsert(todoToRow(t, userId))),
-      ...(localState.errorLog || []).filter(e => !e.isDemo).map(e => () => supabase.from('error_log').upsert(errorToRow(e, userId))),
-      ...(localState.mocks    || []).filter(m => !m.isDemo).map(m => () => supabase.from('mocks').upsert(mockToRow(m, userId))),
-      ...(localState.subjects || []).map(s => () => supabase.from('subjects').upsert(subjectToRow(s, userId))),
-      () => supabase.from('profiles').upsert({
-        id: userId,
-        name: localState.settings?.name || '',
-        settings: { ...(localState.settings || {}), [APP_DATA_KEY]: buildAppData(localState) },
-        updated_at: new Date().toISOString()
-      })
-    ];
-    // Run in chunks to avoid overwhelming the API
-    const CHUNK = 20;
-    for (let i = 0; i < batches.length; i += CHUNK) {
-      const responses = await Promise.all(batches.slice(i, i + CHUNK).map(run => run()));
-      responses.forEach(resp => assertOk(resp, 'migrate'));
+    for (const e of entries) {
+      try {
+        if (!navigator.onLine) throw Object.assign(new Error('offline'), { code: null });
+        await processEntry(e, userId);
+        result.ok++;
+      } catch (err) {
+        if (isPermanentSyncError(err)) { addDeadLetter({ ...e, userId, qid: crypto.randomUUID(), ts: Date.now() }, err); result.rejected++; }
+        else { enqueue(e, userId); result.queued++; }
+      }
     }
   } finally {
     setSyncing(false);
   }
+  return result;
 }
 
 /* ── Sync indicator ────────────────────────────────────────── */
 let _syncCount = 0;
 function setSyncing(on) {
   _syncCount = Math.max(0, _syncCount + (on ? 1 : -1));
-  const dot = document.getElementById('sync-dot');
+  const dot = typeof document !== 'undefined' ? document.getElementById('sync-dot') : null;
   if (dot) dot.dataset.active = _syncCount > 0 ? 'true' : 'false';
 }
 

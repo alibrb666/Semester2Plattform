@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Semester2Plattform – STAGING on the Dell (or CI).
+#
+# Uses ONLY a local, isolated Supabase stack (Supabase CLI in Docker, project id
+# "s2p-staging", ports 553xx, own docker network). No production URL, key or data.
+#
+#   scripts/staging/staging.sh db-start   # start local Supabase (Postgres 17, Auth, REST, Storage)
+#   scripts/staging/staging.sh db-init    # baseline schema + versioned migrations (production order)
+#   scripts/staging/staging.sh env        # write deploy/staging/.env.staging from the local stack
+#   scripts/staging/staging.sh up         # build + start web/api against the local stack (127.0.0.1:8081)
+#   scripts/staging/staging.sh all        # db-start, db-init, env, up
+#   scripts/staging/staging.sh status | down | destroy
+#
+# Requirements: Docker Engine + Compose v2, Node.js >= 22 (for the pinned Supabase CLI via npx).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+SUPABASE_CLI_VERSION=3.7.0
+PROJECT_ID=s2p-staging
+SB_NETWORK=s2p_staging_supabase
+DB_CONTAINER=supabase_db_${PROJECT_ID}
+ENV_FILE=deploy/staging/.env.staging
+COMPOSE_PROJECT=semester2plattform-staging
+
+sb() { npx --yes "supabase@${SUPABASE_CLI_VERSION}" --workdir deploy/staging "$@"; }
+die() { echo "staging: $*" >&2; exit 1; }
+psql_db() { docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q "$@"; }
+
+# ---------------------------------------------------------------- safety guard
+# Refuses anything that is not the local staging stack. Called before every app start.
+guard() {
+  [ -f "$ENV_FILE" ] || die "$ENV_FILE missing – run: $0 env"
+  if grep -Eiq 'supabase\.(co|com|in)\b' "$ENV_FILE"; then
+    die "$ENV_FILE references a hosted Supabase project – staging must use the local stack only"
+  fi
+  # shellcheck disable=SC1090
+  set -a; . "$ENV_FILE"; set +a
+  [[ "${VITE_SUPABASE_URL:-}" =~ ^http://(127\.0\.0\.1|localhost):[0-9]+/?$ ]] \
+    || die "VITE_SUPABASE_URL must be the local stack (http://127.0.0.1:<port>)"
+  [[ "${API_SUPABASE_URL:-}" =~ ^http://supabase_kong_${PROJECT_ID}:8000/?$ ]] \
+    || die "API_SUPABASE_URL must be http://supabase_kong_${PROJECT_ID}:8000"
+  [ "${STAGING_SUPABASE_NETWORK:-}" = "$SB_NETWORK" ] || die "STAGING_SUPABASE_NETWORK must be $SB_NETWORK"
+  node -e '
+    const k = process.argv[1] || "";
+    if (/^sb_secret_/.test(k)) { console.error("staging: secret key not allowed"); process.exit(1); }
+    if (k.split(".").length === 3) {
+      let role = "";
+      try { role = JSON.parse(Buffer.from(k.split(".")[1], "base64url").toString()).role; } catch {}
+      if (role !== "anon") { console.error("staging: anon key expected, got role " + JSON.stringify(role)); process.exit(1); }
+    } else if (!/^sb_publishable_/.test(k)) { console.error("staging: unknown key format"); process.exit(1); }
+  ' "${VITE_SUPABASE_ANON_KEY:-}"
+  if [ -f deploy/staging/.restored-production-data ]; then
+    die "the local stack holds RESTORED PRODUCTION DATA (restore rehearsal). Run '$0 destroy' first; the app is not started on real data."
+  fi
+}
+
+compose() {
+  docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" \
+    -f docker-compose.yml -f deploy/staging/compose.staging.yml "$@"
+}
+
+# ---------------------------------------------------------------- commands
+db_start() {
+  # Only what the app needs (+ mailpit to receive confirmation/reset mails locally).
+  docker network inspect "$SB_NETWORK" >/dev/null 2>&1 || docker network create "$SB_NETWORK" >/dev/null
+  sb start --network-id "$SB_NETWORK" -x studio,postgres-meta,vector,logflare,imgproxy,realtime,edge-runtime,supavisor
+}
+
+db_init() {
+  docker inspect "$DB_CONTAINER" >/dev/null 2>&1 || die "local stack not running – run: $0 db-start"
+  if [ "$(psql_db -tAc "select to_regclass('public.profiles') is not null")" = "t" ]; then
+    echo "baseline schema present – skipping"
+  else
+    echo "== baseline schema (reconstructed pre-incident state)"
+    psql_db --single-transaction < supabase/tests/fixtures/baseline_schema.sql
+  fi
+  if [ "$(psql_db -tAc "select exists(select 1 from storage.buckets where id='materials')")" = "t" ]; then
+    echo "materials bucket present – skipping 20260519_materials_storage_bucket.sql (not idempotent)"
+  else
+    echo "== 20260519_materials_storage_bucket.sql"
+    psql_db --single-transaction < supabase/migrations/20260519_materials_storage_bucket.sql
+  fi
+  for f in supabase/migrations/20261217*.sql; do
+    echo "== $(basename "$f")"
+    psql_db --single-transaction < "$f"
+  done
+  echo "db-init done"
+}
+
+write_env() {
+  local status url key
+  status=$(sb status -o env) || die "local stack not running – run: $0 db-start"
+  url=$(printf '%s\n' "$status" | sed -nE 's/^API_URL="?([^"]*)"?$/\1/p' | head -1)
+  key=$(printf '%s\n' "$status" | sed -nE 's/^ANON_KEY="?([^"]*)"?$/\1/p' | head -1)
+  [ -n "$url" ] && [ -n "$key" ] || die "could not read API_URL/ANON_KEY from 'supabase status'"
+  umask 077
+  cat > "$ENV_FILE" <<EOF
+# generated by scripts/staging/staging.sh env – LOCAL staging stack only, do not commit
+VITE_SUPABASE_URL=${url%/}
+VITE_SUPABASE_ANON_KEY=$key
+API_SUPABASE_URL=http://supabase_kong_${PROJECT_ID}:8000
+STAGING_SUPABASE_NETWORK=$SB_NETWORK
+APP_VERSION=staging
+WEB_PORT=8081
+CSP_HEADER=Content-Security-Policy
+CSP_UPGRADE=
+EDGE_SUBNET=172.31.254.64/28
+APP_SUBNET=172.31.254.80/28
+TRUSTED_PROXIES=172.31.254.65,172.31.254.81
+REAL_IP_HEADER=X-Real-IP
+EOF
+  echo "wrote $ENV_FILE"
+}
+
+case "${1:-}" in
+  db-start) db_start ;;
+  db-init)  db_init ;;
+  env)      write_env ;;
+  up)       guard; compose up -d --build --wait --wait-timeout 180; echo "staging app: http://127.0.0.1:8081" ;;
+  all)      db_start; db_init; write_env; guard; compose up -d --build --wait --wait-timeout 180; echo "staging app: http://127.0.0.1:8081" ;;
+  status)   sb status || true; [ -f "$ENV_FILE" ] && compose ps || true ;;
+  down)     [ -f "$ENV_FILE" ] && compose down --remove-orphans || true ;;
+  destroy)  [ -f "$ENV_FILE" ] && compose down -v --remove-orphans || true
+            sb stop --no-backup || true
+            rm -f deploy/staging/.restored-production-data "$ENV_FILE"
+            echo "staging stack and its data volumes removed" ;;
+  guard)    guard; echo "guard ok" ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
+esac

@@ -1,6 +1,6 @@
 import { State } from '../state.js';
 import { Router } from '../router.js';
-import { uuid, renderIcons } from '../util.js';
+import { uuid, renderIcons, escapeHtml } from '../util.js';
 import { Toast } from './toast.js';
 import { t, translateDom } from '../i18n.js';
 
@@ -13,7 +13,7 @@ function close() {
 }
 
 function buildFields(type, subjects) {
-  const subOpts = subjects.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+  const subOpts = subjects.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('');
   if (type === 'error') return `
     <div class="field">
       <label for="qc-subject">${t('Fach')}</label>

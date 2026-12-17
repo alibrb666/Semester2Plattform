@@ -1,23 +1,19 @@
-function json(res, status, payload) {
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify(payload));
-}
-
-function getBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body;
-  if (typeof req.body === 'string') {
-    try { return JSON.parse(req.body); } catch { return {}; }
-  }
-  return {};
-}
+/**
+ * Rule-based learning assistant (ADR 0006).
+ *
+ * Single implementation, executed entirely in the browser: the question and the
+ * learning data never leave the device. Consolidates the former duplicates in
+ * vite.config.js (dev-only plugin) and api/ai/ask.js (Vercel function); the
+ * Vercel version was the more complete one and is kept verbatim in behaviour.
+ * No external LLM is involved.
+ */
 
 function norm(s) {
   return String(s || '').toLowerCase().trim();
 }
 
 function extractCount(text, fallback = 5, min = 1, max = 20) {
-  const m = text.match(/\b(\d{1,2})\b/);
+  const m = String(text || '').match(/\b(\d{1,2})\b/);
   if (!m) return fallback;
   const n = Number(m[1]);
   if (!Number.isFinite(n)) return fallback;
@@ -55,14 +51,14 @@ function pickSubject(questionLower, subjects) {
   return hit || null;
 }
 
-const INTENTS = {
+export const INTENTS = Object.freeze({
   FEATURE_HELP: 'feature_help',
   RECENT_SESSIONS: 'recent_sessions',
   LEARNED_SUMMARY: 'learned_summary',
   WEAK_AREAS: 'weak_areas',
   TODAY_PLAN: 'today_plan',
   FALLBACK: 'fallback'
-};
+});
 
 function buildAppHelp(questionLower) {
   const help = [
@@ -112,7 +108,7 @@ function detectIntent(q) {
   return INTENTS.FALLBACK;
 }
 
-function answerFromInternalData(question, internalData) {
+export function answerFromInternalData(question, internalData) {
   const q = norm(question);
   const subjects = Array.isArray(internalData?.subjects) ? internalData.subjects : [];
   const sessions = Array.isArray(internalData?.sessions) ? internalData.sessions : [];
@@ -246,15 +242,9 @@ function answerFromInternalData(question, internalData) {
   };
 }
 
-module.exports = async (req, res) => {
-  try {
-    if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
-    const body = getBody(req);
-    const question = String(body?.question || '').trim();
-    if (!question) return json(res, 400, { error: 'Missing question' });
-    const text = answerFromInternalData(question, body?.internalData || {}).text;
-    return json(res, 200, { ok: true, text });
-  } catch (err) {
-    return json(res, 500, { error: String(err?.message || err) });
-  }
-};
+/** Convenience wrapper used by the UI. Returns { ok, text }. */
+export function askAssistant(question, internalData) {
+  const q = String(question || '').trim();
+  if (!q) return { ok: false, text: '' };
+  return { ok: true, text: answerFromInternalData(q.slice(0, 500), internalData || {}).text };
+}

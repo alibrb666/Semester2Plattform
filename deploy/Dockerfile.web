@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1.7
+# ---------- build ----------
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY index.html styles.css vite.config.js ./
+COPY js ./js
+COPY public ./public
+# Public values only: the anon key is designed to be shipped to browsers (RLS protects data).
+# Never pass a service_role/secret key here – the app refuses to start with one.
+ARG VITE_SUPABASE_URL
+ARG VITE_SUPABASE_ANON_KEY
+ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL \
+    VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY
+RUN test -n "$VITE_SUPABASE_URL" && test -n "$VITE_SUPABASE_ANON_KEY" \
+ && npm run build \
+ && find dist -name '*.map' -delete
+
+# ---------- runtime ----------
+FROM nginxinc/nginx-unprivileged:1.30-alpine AS runtime
+COPY deploy/nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY --chmod=0755 deploy/nginx/05-real-ip.sh /docker-entrypoint.d/05-real-ip.sh
+COPY --from=build /app/dist /usr/share/nginx/html
+USER 101
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1

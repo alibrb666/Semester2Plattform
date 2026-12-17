@@ -1,7 +1,8 @@
 import { State } from '../state.js';
 import { greeting, formatDateDE, getPhase, getStreak, getTodaySessions, getWeekSessions,
   getWeekMonday, getSubjectSessions, sumDuration, formatDuration, daysUntil,
-  isSameDay, isReviewDue, groupByDay, renderIcons, uuid, addDays, currentClock } from '../util.js';
+  isSameDay, isReviewDue, groupByDay, renderIcons, uuid, addDays, currentClock,
+  escapeHtml, subjectVar } from '../util.js';
 import { SessionTracker } from '../components/sessionTracker.js';
 import { renderHeatmap } from '../components/heatmap.js';
 import { Modal } from '../components/modal.js';
@@ -69,17 +70,17 @@ export function renderDashboard(container) {
       <section class="hero" aria-label="Begrüßung">
         <div class="hero-layout">
           <div>
-            <h1 class="hero-greeting">${greeting(settings.name)}</h1>
+            <h1 class="hero-greeting">${escapeHtml(greeting(settings.name))}</h1>
             <div class="hero-meta">
               <span class="hero-date">${formatDateDE(new Date())}</span>
               <span class="hero-phase" style="background:rgba(var(--phase-rgb,139,92,246),0.12);color:${phase.color};border-color:rgba(var(--phase-rgb,139,92,246),0.25)">
-                ${phase.label}
+                ${escapeHtml(phase.label)}
               </span>
               <span class="hero-streak">🔥 ${streak} ${streak === 1 ? 'Tag' : 'Tage'} Streak</span>
             </div>
           </div>
           <div class="hero-clock-card" aria-live="polite">
-            <div class="hero-clock-label">Lokale Zeit ${tz ? `· GMT${tz}` : ''}</div>
+            <div class="hero-clock-label">Lokale Zeit ${tz ? `· GMT${escapeHtml(tz)}` : ''}</div>
             <div class="hero-clock" id="hero-clock">${currentClock(true)}</div>
           </div>
         </div>
@@ -107,8 +108,8 @@ export function renderDashboard(container) {
                 ${subjects.map(s => {
                   const sec = sumDuration(today.filter(x => x.subjectId === s.id));
                   return sec > 0 ? `<div class="goal-fach-pill">
-                    <div class="goal-fach-dot" style="background:var(--subject-${s.id})"></div>
-                    <span>${s.name.split(' ')[0]}</span>
+                    <div class="goal-fach-dot" style="background:${subjectVar(s.id)}"></div>
+                    <span>${escapeHtml(String(s.name ?? '').split(' ')[0])}</span>
                     <span style="color:var(--text-tertiary);font-size:11px">${formatDuration(sec)}</span>
                   </div>` : '';
                 }).join('')}
@@ -121,15 +122,15 @@ export function renderDashboard(container) {
         <!-- Quick-start grid -->
         <div class="dash-row dash-row-2" style="gap:12px">
           ${subjectStats.map(s => `
-            <div class="card card-hover subject-card" data-start-subject="${s.id}"
-              style="--subject-color:var(--subject-${s.id})"
-              role="button" tabindex="0" aria-label="${s.name} – Session starten">
-              <div class="subject-name" style="color:var(--subject-${s.id})">${s.name}</div>
+            <div class="card card-hover subject-card" data-start-subject="${escapeHtml(s.id)}"
+              style="--subject-color:${subjectVar(s.id)}"
+              role="button" tabindex="0" aria-label="${escapeHtml(s.name)} – Session starten">
+              <div class="subject-name" style="color:${subjectVar(s.id)}">${escapeHtml(s.name)}</div>
               <div class="subject-week-hours">${formatDuration(s.wSecs)}</div>
               <div class="subject-week-label">diese Woche</div>
               <div class="subject-progress-wrap">
                 <div class="subject-progress-bar">
-                  <div class="subject-progress-fill" style="width:${s.pct}%;background:var(--subject-${s.id})"></div>
+                  <div class="subject-progress-fill" style="width:${s.pct}%;background:${subjectVar(s.id)}"></div>
                 </div>
                 <span class="subject-progress-pct">${s.pct}%</span>
               </div>
@@ -145,9 +146,9 @@ export function renderDashboard(container) {
         </div>
         <div style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap">
           <div style="font-size:14px;color:var(--text-secondary)">
-            ${t('bestNextSubject')}: <strong style="color:var(--subject-${recommended.id})">${recommended.name}</strong>
+            ${t('bestNextSubject')}: <strong style="color:${subjectVar(recommended.id)}">${escapeHtml(recommended.name)}</strong>
           </div>
-          <button class="btn btn-primary btn-sm" id="btn-start-recommended" data-start-recommended="${recommended.id}">
+          <button class="btn btn-primary btn-sm" id="btn-start-recommended" data-start-recommended="${escapeHtml(recommended.id)}">
             <i data-lucide="play"></i> ${t('startNow')}
           </button>
         </div>
@@ -199,7 +200,7 @@ export function renderDashboard(container) {
         <div class="suggestions">${suggestions.map(s => `
           <div class="suggestion-item">
             <i data-lucide="lightbulb"></i>
-            <span>${s}</span>
+            <span>${escapeHtml(s)}</span>
           </div>`).join('')}
         </div>
       </section>` : ''}
@@ -273,14 +274,14 @@ export function renderDashboard(container) {
       const sess = sessions.find(s => s.id === item.dataset.sessionId);
       if (!sess) return;
       const sub = subjects.find(s => s.id === sess.subjectId);
-      import('../components/modal.js').then(({ Modal }) => {
+      {
         Modal.open({
           title: sub?.name || 'Session',
           body: `
             <div class="session-item" style="cursor:default">
-              <div class="session-color-bar" style="background:var(--subject-${sess.subjectId})"></div>
+              <div class="session-color-bar" style="background:${subjectVar(sess.subjectId)}"></div>
               <div class="session-info">
-                <div class="session-note" style="white-space:normal;overflow:visible">${sess.note || 'Keine Notiz'}</div>
+                <div class="session-note" style="white-space:normal;overflow:visible">${escapeHtml(sess.note || 'Keine Notiz')}</div>
                 <div class="session-subject">${new Date(sess.startedAt).toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})} · ${new Date(sess.startedAt).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}</div>
               </div>
               <div class="session-meta">
@@ -288,11 +289,11 @@ export function renderDashboard(container) {
                 ${sess.rating ? `<div>${'★'.repeat(sess.rating)}</div>` : ''}
               </div>
             </div>
-            ${sess.tags?.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${sess.tags.map(t=>`<span class="badge badge-muted">${t}</span>`).join('')}</div>` : ''}
+            ${sess.tags?.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${sess.tags.map(t=>`<span class="badge badge-muted">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
           `
         });
         renderIcons(document.querySelector('.modal'));
-      });
+      }
     });
   });
 
@@ -375,13 +376,13 @@ function _buildDashTodos(todos, subjects) {
         else if (t.dueDate === tomorrowStr){ dueLabel = 'morgen'; dueClass = 'soon'; }
         else { dueLabel = new Date(t.dueDate+'T12:00:00').toLocaleDateString(undefined,{day:'numeric',month:'short'}); dueClass = 'soon'; }
       }
-      return `<div class="dash-todo-item" data-todo-id="${t.id}" role="button" tabindex="0">
-        <div class="dash-todo-check todo-checkbox" data-todo-check="${t.id}" role="checkbox" aria-checked="false" tabindex="0"></div>
+      return `<div class="dash-todo-item" data-todo-id="${escapeHtml(t.id)}" role="button" tabindex="0">
+        <div class="dash-todo-check todo-checkbox" data-todo-check="${escapeHtml(t.id)}" role="checkbox" aria-checked="false" tabindex="0"></div>
         <div class="dash-todo-body">
-          <span class="dash-todo-title">${t.title}</span>
-          ${subj ? `<span class="badge" style="background:var(--subject-${subj.id})22;color:var(--subject-${subj.id});font-size:10px;padding:1px 5px;border-radius:3px;margin-left:4px">${subj.name.split(' ')[0]}</span>` : ''}
+          <span class="dash-todo-title">${escapeHtml(t.title)}</span>
+          ${subj ? `<span class="badge" style="background:${subjectVar(subj.id)}22;color:${subjectVar(subj.id)};font-size:10px;padding:1px 5px;border-radius:3px;margin-left:4px">${escapeHtml(String(subj.name ?? '').split(' ')[0])}</span>` : ''}
         </div>
-        ${dueLabel ? `<span class="todo-due ${dueClass}" style="font-size:11px;white-space:nowrap">${dueLabel}</span>` : ''}
+        ${dueLabel ? `<span class="todo-due ${dueClass}" style="font-size:11px;white-space:nowrap">${escapeHtml(dueLabel)}</span>` : ''}
       </div>`;
     }).join('')}
   </div>`;
@@ -398,15 +399,15 @@ function buildRecentSessions(sessions, subjects, limit = 5) {
     const sub = subjects.find(x => x.id === s.subjectId);
     const date = new Date(s.startedAt);
     const dateStr = isSameDay(date, new Date()) ? 'Heute' : isSameDay(date, new Date(Date.now()-86400000)) ? 'Gestern' : date.toLocaleDateString(undefined,{day:'numeric',month:'short'});
-    return `<div class="session-item" data-session-id="${s.id}" role="button" tabindex="0">
-      <div class="session-color-bar" style="background:var(--subject-${s.subjectId})"></div>
+    return `<div class="session-item" data-session-id="${escapeHtml(s.id)}" role="button" tabindex="0">
+      <div class="session-color-bar" style="background:${subjectVar(s.subjectId)}"></div>
       <div class="session-info">
-        <div class="session-subject">${sub?.name || ''}</div>
-        <div class="session-note">${s.note || 'Keine Notiz'}</div>
+        <div class="session-subject">${escapeHtml(sub?.name || '')}</div>
+        <div class="session-note">${escapeHtml(s.note || 'Keine Notiz')}</div>
       </div>
       <div class="session-meta">
         <div class="session-duration">${formatDuration(s.durationSeconds)}</div>
-        <div class="session-date">${dateStr}</div>
+        <div class="session-date">${escapeHtml(dateStr)}</div>
       </div>
     </div>`;
   }).join('');
@@ -417,9 +418,9 @@ function buildExamCard(subject, sessions) {
   const total = sumDuration(getSubjectSessions(sessions, subject.id));
   const mocks = State.getMocks().filter(m => m.subjectId === subject.id).length;
   const cls = days <= 2 ? 'critical' : days <= 7 ? 'urgent' : '';
-  return `<div class="card exam-card ${cls}" style="border-top:2px solid var(--subject-${subject.id})">
-    <div class="exam-days" style="color:${cls?'':'var(--text-primary)'}">${days}</div>
-    <div class="exam-name">${subject.name}</div>
+  return `<div class="card exam-card ${cls}" style="border-top:2px solid ${subjectVar(subject.id)}">
+    <div class="exam-days" style="color:${cls?'':'var(--text-primary)'}">${escapeHtml(days)}</div>
+    <div class="exam-name">${escapeHtml(subject.name)}</div>
     <div class="exam-stats">${formatDuration(total)} · ${mocks} Mocks</div>
   </div>`;
 }
@@ -479,9 +480,9 @@ function openReviewModal() {
             const goal = (State.getSettings().weeklyGoals?.[s.id] || 360) * 60;
             const pct  = Math.min(100, Math.round(secs/goal*100));
             return `<div class="review-fach-row">
-              <div class="review-fach-name" style="color:var(--subject-${s.id})">${s.name.split(' ')[0]}</div>
+              <div class="review-fach-name" style="color:${subjectVar(s.id)}">${escapeHtml(String(s.name ?? '').split(' ')[0])}</div>
               <div class="review-fach-time">${formatDuration(secs)}</div>
-              <div class="review-fach-bar"><div class="review-fach-fill" style="width:${pct}%;background:var(--subject-${s.id})"></div></div>
+              <div class="review-fach-bar"><div class="review-fach-fill" style="width:${pct}%;background:${subjectVar(s.id)}"></div></div>
               <div class="review-fach-pct">${pct}%</div>
             </div>`;
           }).join('')}
@@ -490,7 +491,7 @@ function openReviewModal() {
       ${mocks.length ? `<div>
         <div class="detail-section-title">Mocks dieser Woche</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
-          ${mocks.map(m => `<span class="badge badge-accent">${m.subjectId.toUpperCase()} ${m.score}/${m.maxScore}</span>`).join('')}
+          ${mocks.map(m => `<span class="badge badge-accent">${escapeHtml(String(m.subjectId ?? '').toUpperCase())} ${escapeHtml(m.score)}/${escapeHtml(m.maxScore)}</span>`).join('')}
         </div>
       </div>` : ''}
       <div class="field">
