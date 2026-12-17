@@ -52,7 +52,7 @@ check "no ai endpoint"                  sh -c "test \"\$(curl -s -o /dev/null -w
 curl -s "$BASE/?probe=SMOKESECRET123" >/dev/null
 sleep 1
 check "query strings not logged" sh -c "! docker compose -p $PROJECT logs web 2>/dev/null | grep -q SMOKESECRET123"
-check "api container has no published port" sh -c "test -z \"\$(docker compose -p $PROJECT port api 3001 2>/dev/null)\""
+check "api container has no published port" sh -c "! docker compose -p $PROJECT ps api | grep -q -- '->'"
 check "web runs as non-root"  sh -c "test \"\$(docker compose -p $PROJECT exec -T web id -u)\" != 0"
 check "api runs as non-root"  sh -c "test \"\$(docker compose -p $PROJECT exec -T api id -u)\" != 0"
 check "dev server not in image" sh -c "! docker compose -p $PROJECT exec -T web sh -c 'command -v node || ls /usr/share/nginx/html/node_modules' >/dev/null 2>&1"
