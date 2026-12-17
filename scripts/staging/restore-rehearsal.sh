@@ -1,136 +1,155 @@
 #!/usr/bin/env bash
-# Restore rehearsal INCLUDING Auth into the isolated local staging stack.
+# Backup and restore rehearsal INCLUDING Auth, with a manifest-based acceptance gate.
+# Procedure follows the official Supabase guide "Backup and restore using the CLI"
+# (https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore):
+# roles.sql + schema.sql + data.sql (--use-copy --data-only -x …), restored with
+# psql --single-transaction -v ON_ERROR_STOP=1 and session_replication_role = replica.
+# Additions: read-only manifests before/after (scripts/staging/restore-manifest.sql),
+# target pre-checks, default-privilege hardening before the restore, separate restore of
+# auth/storage policies and triggers, strict comparison (scripts/staging/compare-manifests.mjs).
 #
 #   restore-rehearsal.sh selftest
-#       Proves the procedure end to end with synthetic data (CI): fingerprint the running
-#       staging DB (public, auth, storage), dump roles/schema/data with the Supabase CLI,
-#       wipe the stack, restore, re-apply the versioned migrations, compare fingerprints.
-#       Sign-in with the original passwords is then verified by the e2e test (RESTORE_VERIFY=1).
+#       CI / Dell: backup of the running staging stack -> wipe -> restore -> acceptance ->
+#       re-apply migrations (must not change anything). Synthetic data only.
+#
+#   PROD_DB_URL=… restore-rehearsal.sh backup <dir>
+#       READ-ONLY backup of a hosted database (operator, runbook 0.1): manifest, roles, schema,
+#       data, manifest again (must be identical), SHA256SUMS. <dir> outside the repository.
 #
 #   restore-rehearsal.sh from-files <dir>
-#       Restores a production dump (roles.sql, schema.sql, data.sql – created READ-ONLY by the
-#       operator, see docs/runbook/MIGRATION-RUNBOOK.md, Phase 0) into a FRESH local stack and
-#       prints a verification report. <dir> must be outside the repository. The stack is marked
-#       as holding real data; the app will not start on it. Remove with: staging.sh destroy
+#       Restores such a backup into a FRESH local staging stack and runs the acceptance gate
+#       (runbook 0.3). The stack is then marked as holding real data; the app will not start.
 #
-# Never connects to a hosted Supabase project: all CLI calls target the local stack.
+# Any SQL error aborts with a non-zero exit code (psql ON_ERROR_STOP, set -euo pipefail).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 REPO=$(pwd)
 
 SUPABASE_CLI_VERSION=3.7.0
+PSQL_IMAGE=postgres:17-alpine
 PROJECT_ID=s2p-staging
 SB_NETWORK=s2p_staging_supabase
 DB_CONTAINER=supabase_db_${PROJECT_ID}
 MARKER=deploy/staging/.restored-production-data
+MANIFEST_SQL=scripts/staging/restore-manifest.sql
+COMPARE=scripts/staging/compare-manifests.mjs
 
-sb() { npx --yes "supabase@${SUPABASE_CLI_VERSION}" --workdir deploy/staging "$@"; }
+sb()  { npx --yes "supabase@${SUPABASE_CLI_VERSION}" --workdir deploy/staging "$@"; }
 die() { echo "restore-rehearsal: $*" >&2; exit 1; }
-psql_db() { docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q "$@"; }
+psql_db() { docker exec -i "$DB_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -q "$@"; }
+psql_remote() { docker run --rm -i -e DBURL="$PROD_DB_URL" "$PSQL_IMAGE" sh -c 'exec psql "$DBURL" -X -v ON_ERROR_STOP=1 -q "$@"' psql "$@"; }
+
+outside_repo() { case "$1/" in "$REPO"/*) die "$1 is inside the repository – backups contain personal data and must never be committed";; esac; }
+
+assert_sql_errors_fail() { # proves that SQL errors are not swallowed by the wrappers used below
+  if psql_db -c 'select * from s2p_no_such_table' >/dev/null 2>&1; then die "SQL errors are not detected (psql)"; fi
+  if printf 'select 1;\nselect s2p_no_such_function();\nselect 2;\n' | psql_db --single-transaction >/dev/null 2>&1; then
+    die "SQL errors in a restore stream are not detected"; fi
+  echo "  ok   SQL errors abort (ON_ERROR_STOP verified)"
+}
+
+manifest_local()  { psql_db -tA -f - < "$MANIFEST_SQL"; }
+manifest_remote() { psql_remote -tA -f - < "$MANIFEST_SQL"; }
 
 fresh_stack() {
-  sb stop --no-backup >/dev/null 2>&1 || true
+  sb stop --no-backup >/dev/null 2>&1 || true   # nothing to stop is fine; start below must succeed
   docker network inspect "$SB_NETWORK" >/dev/null 2>&1 || docker network create "$SB_NETWORK" >/dev/null
   sb start --network-id "$SB_NETWORK" -x studio,postgres-meta,vector,logflare,imgproxy,realtime,edge-runtime,supavisor
 }
 
-restore_files() { # dir with roles.sql schema.sql data.sql
+# ------------------------------------------------------------------------------- backup
+backup() { # <dir> <local|remote>
+  local d=$1 where=$2 mf excl_args=()
+  mkdir -p "$d"; chmod 700 "$d"; umask 077
+  mf=manifest_$where
+  echo "== manifest (read-only)"; $mf > "$d/manifest.txt"
+  echo "  $(wc -l < "$d/manifest.txt") items"
+  # data dump excludes exactly the tables the manifest lists as not restorable
+  while IFS='|' read -r _ table count; do
+    excl_args+=(-x "$table"); echo "  excluded from data dump: $table ($count rows)"
+  done < <(grep '^excluded|' "$d/manifest.txt")
+  local remote=(); [ "$where" = remote ] && remote=(--remote="$PROD_DB_URL")
+  echo "== dump roles / schema / data"
+  sb db dump "${remote[@]}" --role-only -f "$d/roles.sql"
+  sb db dump "${remote[@]}" -f "$d/schema.sql"
+  sb db dump "${remote[@]}" --data-only --use-copy "${excl_args[@]}" -f "$d/data.sql"
+  echo "== manifest again (source must not have changed during the dump)"
+  $mf > "$d/manifest-after.txt"
+  diff -q "$d/manifest.txt" "$d/manifest-after.txt" >/dev/null || die "source changed during the backup – repeat it"
+  rm "$d/manifest-after.txt"
+  (cd "$d" && sha256sum roles.sql schema.sql data.sql manifest.txt > SHA256SUMS)
+  echo "backup complete: $d"
+}
+
+# ------------------------------------------------------------------------------- restore + gate
+restore_and_verify() { # <dir>
   local d=$1
-  for f in roles.sql schema.sql data.sql; do [ -s "$d/$f" ] || die "$d/$f missing or empty"; done
-  echo "== restore roles, schema, data (triggers off during data load)"
+  for f in roles.sql schema.sql data.sql manifest.txt SHA256SUMS; do [ -s "$d/$f" ] || die "$d/$f missing or empty"; done
+  (cd "$d" && sha256sum -c --quiet SHA256SUMS) || die "checksum mismatch in $d"
+
+  echo "== target pre-checks"
+  assert_sql_errors_fail
+  [ "$(psql_db -tAc "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r'")" = "0" ] \
+    || die "target is not empty (public has tables) – restore only into a fresh stack"
+  psql_db -tAc "select has_schema_privilege('postgres','public','CREATE')" | grep -qx t || die "postgres cannot create objects in public"
+  psql_db --single-transaction -c "set local session_replication_role = replica" >/dev/null || die "target role cannot set session_replication_role"
+  manifest_local > "$d/target-fresh.txt"
+  node "$COMPARE" "$d/manifest.txt" "$d/target-fresh.txt" --subset=versions || die "target versions incompatible with the backup"
+
+  echo "== default privileges of the target must not leak into restored objects (Supabase docs)"
+  psql_db --single-transaction <<'SQL'
+alter default privileges for role postgres in schema public revoke all on tables    from anon, authenticated, service_role;
+alter default privileges for role postgres in schema public revoke all on sequences from anon, authenticated, service_role;
+alter default privileges for role postgres in schema public revoke all on functions from anon, authenticated, service_role;
+SQL
+
+  echo "== restore (official order: roles, schema, replica role, data – one transaction)"
   { cat "$d/roles.sql" "$d/schema.sql"
     echo "SET session_replication_role = replica;"
-    cat "$d/data.sql"
-    echo "SET session_replication_role = DEFAULT;"; } | psql_db --single-transaction
-}
+    cat "$d/data.sql"; } | psql_db --single-transaction
 
-# Order-independent fingerprint of everything that must survive a restore. No PII is printed:
-# only counts and md5 digests.
-fingerprint() {
-  psql_db -tA <<'SQL'
-select 'auth.users', count(*), md5(coalesce(string_agg(id::text || '|' || coalesce(email,'') || '|' || coalesce(encrypted_password,'') || '|' || coalesce(is_anonymous::text,''), ',' order by id), '')) from auth.users
-union all select 'auth.identities', count(*), md5(coalesce(string_agg(user_id::text || '|' || provider || '|' || coalesce(provider_id,''), ',' order by user_id, provider), '')) from auth.identities
-union all select 'storage.buckets', count(*), md5(coalesce(string_agg(id || '|' || public::text || '|' || coalesce(file_size_limit::text,'') || '|' || coalesce(allowed_mime_types::text,''), ',' order by id), '')) from storage.buckets
-union all select 'storage.objects', count(*), md5(coalesce(string_agg(bucket_id || '|' || name, ',' order by bucket_id, name), '')) from storage.objects
-union all select 'public.' || t, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from public.%I', t), false, true, '')))[1]::text::bigint,
-                 (xpath('/row/m/text()', query_to_xml(format('select md5(coalesce(string_agg(x::text, %L order by x::text), %L)) as m from public.%I x', ',', '', t), false, true, '')))[1]::text
-  from unnest(array['profiles','subjects','sessions','todos','error_log','mocks','weekly_reviews','ai_chat_messages']) t
-order by 1;
-SQL
-}
+  echo "== raw comparison (before restoring auth/storage objects separately)"
+  manifest_local > "$d/target-raw.txt"
+  node "$COMPARE" "$d/manifest.txt" "$d/target-raw.txt" --report-only | sed 's/^/  raw: /' | grep -E 'BLOCK|ACCEPTED|BLOCKED' || true
 
-# Supabase-managed tables the restoring role (postgres) may not write, e.g. storage.buckets_vectors.
-# They are excluded from the data dump; a non-empty one is reported, never silently dropped.
-NOT_RESTORABLE_SQL="select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
- where c.relkind in ('r','p') and n.nspname in ('auth','storage','realtime','supabase_functions','vault','graphql','extensions','net','pgsodium')
-   and not has_table_privilege('postgres', c.oid, 'INSERT') order by 1"
+  echo "== restore auth/storage policies and triggers (not contained in schema dumps)"
+  node "$COMPARE" --missing-defs "$d/manifest.txt" "$d/target-raw.txt" > "$d/auth-storage-objects.sql"
+  grep -E '^-- ' "$d/auth-storage-objects.sql" | sed 's/^-- /  recreate /' || echo "  nothing to recreate"
+  [ -s "$d/auth-storage-objects.sql" ] && psql_db --single-transaction < "$d/auth-storage-objects.sql"
 
-not_restorable() { psql_db -tA -c "$NOT_RESTORABLE_SQL" | paste -sd, -; }
-
-warn_nonempty() { # comma list
-  local t n
-  for t in ${1//,/ }; do
-    n=$(psql_db -tA -c "select count(*) from $t" 2>/dev/null || echo "?")
-    case "$t" in
-      auth.schema_migrations|storage.migrations) echo "  info $t ($n rows) – service bookkeeping, recreated by the fresh stack" ;;
-      *) if [ "$n" != "0" ]; then echo "  WARN $t has $n rows and is NOT part of the data dump (managed table)"; fi ;;
-    esac
-  done
-}
-
-reapply_migrations() {
-  for f in supabase/migrations/20261217*.sql; do
-    echo "== re-apply $(basename "$f")"
-    psql_db --single-transaction < "$f" >/dev/null
-  done
-}
-
-check_auth_trigger() {
-  [ "$(psql_db -tAc "select count(*) from pg_trigger where tgrelid = 'auth.users'::regclass and tgname = 'on_auth_user_created' and not tgisinternal")" = "1" ] \
-    || die "trigger on_auth_user_created missing on auth.users after restore"
-  echo "  ok   trigger on_auth_user_created present"
+  echo "== acceptance (strict)"
+  manifest_local > "$d/target-final.txt"
+  node "$COMPARE" "$d/manifest.txt" "$d/target-final.txt"
 }
 
 case "${1:-}" in
   selftest)
     docker inspect "$DB_CONTAINER" >/dev/null 2>&1 || die "staging stack not running"
+    [ "$(psql_db -tAc 'select count(*) from auth.users')" -gt 0 ] || die "no auth users to rehearse with – run the staging e2e test first"
     work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-    echo "== fingerprint before"; fingerprint | tee "$work/before.txt"
-    [ "$(awk -F'|' '$1=="auth.users"{print $2}' "$work/before.txt")" -gt 0 ] || die "no auth users to rehearse with – run the staging e2e test first"
-    echo "== dump (local stack)"
-    sb db dump --role-only -f "$work/roles.sql"
-    sb db dump -f "$work/schema.sql"
-    excl=$(not_restorable)
-    echo "  excluded managed tables: ${excl:-none}"
-    warn_nonempty "$excl" | tee "$work/warnings.txt"
-    if [ -n "$excl" ]; then sb db dump --data-only --use-copy -x "$excl" -f "$work/data.sql"
-    else sb db dump --data-only --use-copy -f "$work/data.sql"; fi
+    backup "$work" local
     echo "== wipe and start a fresh stack"; fresh_stack
-    restore_files "$work"
-    reapply_migrations
-    echo "== fingerprint after"; fingerprint | tee "$work/after.txt"
-    if diff -u "$work/before.txt" "$work/after.txt"; then echo "  ok   all fingerprints identical (public, auth, storage)"; else die "fingerprints differ after restore"; fi
-    check_auth_trigger
+    restore_and_verify "$work"
+    echo "== re-apply versioned migrations (idempotent: nothing may change)"
+    for f in supabase/migrations/20261217*.sql; do psql_db --single-transaction < "$f" >/dev/null; done
+    manifest_local > "$work/target-migrated.txt"
+    node "$COMPARE" "$work/target-final.txt" "$work/target-migrated.txt"
     echo "RESTORE SELFTEST PASSED"
     ;;
+  backup)
+    [ -n "${PROD_DB_URL:-}" ] || die "set PROD_DB_URL (read-only use; never stored)"
+    dir=${2:?usage: backup <dir>}; mkdir -p "$dir"; dir=$(cd "$dir" && pwd); outside_repo "$dir"
+    backup "$dir" remote
+    echo "Next: encrypt the directory (runbook 0.1) and delete the plaintext."
+    ;;
   from-files)
-    dir=$(cd "${2:?usage: from-files <dir>}" && pwd)
-    case "$dir/" in "$REPO"/*) die "dump directory must be outside the repository (real data must never be committed)";; esac
+    dir=$(cd "${2:?usage: from-files <dir>}" && pwd); outside_repo "$dir"
     echo "This wipes the local staging stack and restores REAL production data into it."
     read -r -p "Type RESTORE to continue: " ok; [ "$ok" = "RESTORE" ] || die "aborted"
     fresh_stack
     touch "$MARKER"
-    restore_files "$dir"
-    echo "== verification report (counts only, no personal data)"
-    fingerprint | awk -F'|' '{printf "  %-26s %8s rows\n", $1, $2}'
-    psql_db -tA <<'SQL' | sed 's/^/  /'
-select 'auth.users non-anonymous: ' || count(*) filter (where not coalesce(is_anonymous,false)) || ', anonymous: ' || count(*) filter (where is_anonymous) from auth.users;
-select 'profiles without auth user (legacy): ' || count(*) from public.profiles p where not exists (select 1 from auth.users u where u.id = p.id);
-select 'auth users without profile: ' || count(*) from auth.users u where not exists (select 1 from public.profiles p where p.id = u.id);
-SQL
-    echo "  vault.secrets: $(psql_db -tAc 'select count(*) from vault.secrets' 2>/dev/null || echo 'n/a') (secrets encrypted with the production key cannot be decrypted in a restore)"
-    echo "  note: Storage object FILES are not part of a database dump (metadata only)."
-    echo "Next (optional): rehearse migration phases 2–7 against this copy, then: scripts/staging/staging.sh destroy"
+    restore_and_verify "$dir"
+    echo "Next (optional): rehearse migration phases 2–7 on this copy, then: scripts/staging/staging.sh destroy"
     ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n '2,24p' "$0"; exit 2 ;;
 esac
