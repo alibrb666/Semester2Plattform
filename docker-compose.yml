@@ -66,7 +66,7 @@ services:
     image: cloudflare/cloudflared:2026.12.2
     command: tunnel --no-autoupdate run
     environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN for the tunnel profile}
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}   # required for the tunnel profile, see .env.example
     depends_on:
       web:
         condition: service_healthy
