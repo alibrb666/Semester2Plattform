@@ -4,6 +4,7 @@ import { Modal } from '../components/modal.js';
 import { Toast } from '../components/toast.js';
 import { t, translateDom } from '../i18n.js';
 import { loadHistory, appendMessage, clearHistory, listConversations } from '../chatHistory.js';
+import { askAssistant } from '../assistant/rules.js';
 import { uploadPdfFile, getPdfPreviewUrl } from '../fileStorage.js';
 
 export function renderMaterials(container) {
@@ -356,37 +357,15 @@ function openAssistantChat() {
     input.value = '';
     const placeholder = append('assistant', 'Prüfe deine internen Daten...');
     recordMessage('user', q);
-    try {
-      const res = await fetch('/api/ai/ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: q,
-          internalData: {
-            subjects: State.getSubjects(),
-            sessions: State.getSessions(),
-            todos: State.getTodos(),
-            mocks: State.getMocks(),
-            materials: State.getMaterials(),
-            errors: State.getErrors(),
-            settings: State.getSettings()
-          }
-        })
-      });
-      const raw = await res.text();
-      let data = null;
-      try { data = raw ? JSON.parse(raw) : null; } catch {}
-      if (!res.ok || !data?.ok) {
-        let fallback = raw?.slice(0, 180) || 'Unknown error';
-        if (res.status === 404) fallback = 'API route /api/ai/ask nicht gefunden (lokaler Dev-Server ohne API).';
-        placeholder.textContent = `Antwort fehlgeschlagen: ${data?.error || fallback}`;
-        return;
-      }
-      placeholder.textContent = data.text;
-      recordMessage('assistant', data.text);
-    } catch (e) {
-      placeholder.textContent = `Antwort fehlgeschlagen: ${String(e?.message || e)}`;
-    }
+    // Runs locally in the browser – no learning data is transmitted (ADR 0006).
+    const { ok, text } = askAssistant(q, {
+      subjects: State.getSubjects(),
+      sessions: State.getSessions(),
+      todos: State.getTodos(),
+      mocks: State.getMocks()
+    });
+    placeholder.textContent = ok ? text : 'Bitte stelle eine Frage.';
+    if (ok) recordMessage('assistant', text);
   };
 
   modal.el.querySelector('#ai-chat-ask')?.addEventListener('click', askNow);
