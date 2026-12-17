@@ -18,7 +18,7 @@ managed(nsp) as (values ('auth'),('storage'),('realtime'),('supabase_functions')
 own(nsp) as (select nspname from pg_namespace where nspname in ('public','migration_admin')),
 rel as (
   select c.oid, n.nspname, c.relname, c.relkind, c.relrowsecurity, c.relforcerowsecurity, c.relacl,
-         pg_get_userbyid(c.relowner) as owner,
+         pg_get_userbyid(c.relowner) as owner, c.relowner,
          format('%I.%I', n.nspname, c.relname) as qname
     from pg_class c join pg_namespace n on n.oid = c.relnamespace
    where c.relkind in ('r','p','v','m','S')),
@@ -83,13 +83,13 @@ lines(line) as (
                    lateral query_to_xml(format('select count(distinct %1$I) as c, md5(coalesce(string_agg(distinct %1$I::text, %2$L order by %1$I::text), %3$L)) as m from %4$s',
                                                a.attname, ',', '', r.qname), false, true, '') x
              where r.relkind in ('r','p')
-  -- RLS, ownership, privileges
+  -- RLS, ownership, privileges (effective ACLs: NULL = built-in default, which pg_dump does not emit)
   union all select 'rls|' || qname || '|' || relrowsecurity || '|' || relforcerowsecurity
               from rel where relkind in ('r','p') and (nspname in (select nsp from own) or qname in ('storage.objects','storage.buckets'))
   union all select 'owner|' || qname || '|' || owner from rel where nspname in (select nsp from own)
-  union all select 'grant|' || qname || '|' || coalesce((select string_agg(a::text, ',' order by a::text) from unnest(relacl) a), 'default')
+  union all select 'grant|' || qname || '|' || (select string_agg(a::text, ',' order by a::text) from unnest(coalesce(relacl, acldefault(case when relkind = 'S' then 's'::"char" else 'r'::"char" end, relowner))) a)
               from rel where nspname in (select nsp from own)
-  union all select 'schemaacl|' || nspname || '|' || coalesce((select string_agg(a::text, ',' order by a::text) from unnest(nspacl) a), 'default')
+  union all select 'schemaacl|' || nspname || '|' || (select string_agg(a::text, ',' order by a::text) from unnest(coalesce(nspacl, acldefault('n', nspowner))) a)
               from pg_namespace where nspname in (select nsp from own)
   union all select 'defacl|' || pg_get_userbyid(d.defaclrole) || '|' || coalesce(n.nspname, '*') || '|' || d.defaclobjtype::text || '|' ||
                    coalesce((select string_agg(a::text, ',' order by a::text) from unnest(d.defaclacl) a), '')
@@ -98,7 +98,7 @@ lines(line) as (
   -- functions in own schemas (definition, SECURITY DEFINER, search_path, EXECUTE privileges)
   union all select 'function|' || n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|' || md5(pg_get_functiondef(p.oid)) || '|' || p.prosecdef || '|' ||
                    coalesce(array_to_string(p.proconfig, ';'), '') || '|' ||
-                   coalesce((select string_agg(a::text, ',' order by a::text) from unnest(p.proacl) a), 'default') || '|' || pg_get_userbyid(p.proowner)
+                   (select string_agg(a::text, ',' order by a::text) from unnest(coalesce(p.proacl, acldefault('f', p.proowner))) a) || '|' || pg_get_userbyid(p.proowner)
               from pg_proc p join pg_namespace n on n.oid = p.pronamespace
              where n.nspname in (select nsp from own) and p.prokind in ('f','p')
                and not exists (select 1 from pg_depend dep where dep.objid = p.oid and dep.deptype = 'e')

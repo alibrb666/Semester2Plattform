@@ -97,16 +97,7 @@ restore_and_verify() { # <dir>
   node "$COMPARE" "$d/manifest.txt" "$d/target-fresh.txt" --subset=versions || die "target versions incompatible with the backup"
 
   echo "== default privileges of the target must not leak into restored objects (Supabase docs)"
-  # pg_dump writes no GRANT/REVOKE for objects whose ACL equals the PostgreSQL built-in default
-  # (e.g. migration_admin after "revoke all"). Without this, Supabase's global and per-schema
-  # default privileges would grant anon/authenticated/service_role access to those objects.
-  # The source's own default privileges are part of schema.sql and are re-applied at its end;
-  # the acceptance gate compares every ACL and every default privilege with the source.
   psql_db --single-transaction <<'SQL'
-alter default privileges for role postgres revoke all on tables    from anon, authenticated, service_role;
-alter default privileges for role postgres revoke all on sequences from anon, authenticated, service_role;
-alter default privileges for role postgres revoke all on functions from anon, authenticated, service_role;
-alter default privileges for role postgres revoke all on schemas   from anon, authenticated, service_role;
 alter default privileges for role postgres in schema public revoke all on tables    from anon, authenticated, service_role;
 alter default privileges for role postgres in schema public revoke all on sequences from anon, authenticated, service_role;
 alter default privileges for role postgres in schema public revoke all on functions from anon, authenticated, service_role;
