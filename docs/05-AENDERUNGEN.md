@@ -1,6 +1,6 @@
 # Änderungsübersicht – Branch `security/hardening-auth-migration`
 
-Basis: `main@454b26a` · Stand: 2026-12-17 · 95 files changed, 6740 insertions(+), 1662 deletions(-)
+Basis: `main@454b26a` · Stand: 2026-12-18 (Dateiliste unten: Stand 2026-12-17; seither neu u. a. `deploy/staging/`, `deploy/nginx/05-real-ip.sh`, `scripts/staging/`, `tests/e2e/`, `tests/unit/compare-manifests.test.js`, `tests/db/restore-manifest.test.js`, `docs/adr/0009-staging-und-trusted-proxy.md`; gelöscht `.github/workflows/deploy.yml`) · 95 files changed, 6740 insertions(+), 1662 deletions(-)
 
 ## Commits
 
@@ -22,7 +22,23 @@ Basis: `main@454b26a` · Stand: 2026-12-17 · 95 files changed, 6740 insertions(
 | `91f9fc3` | build: remove ineffective dynamic imports (build is warning-free) |
 | `594381d` | chore(i18n): remove translations of the removed PIN/profile login |
 | `55ba833` | docs: security review report, test report, remaining risks |
-| *(dieser Commit)* | docs: Änderungsübersicht |
+| `99f8bca` | docs: overview of changed files, commits and deliverables |
+| `883c727` | chore(deploy): disable Vercel git deployments for security/* branches; document deviations |
+| `31e9820` | fix(compose): tunnel token must not be required when the tunnel profile is inactive |
+| `df46fca` | fix(compose): writable tmpfs for unprivileged nginx; smoke test prints logs on failure |
+| `bcf9cb6` | test(smoke): detect published API ports via compose ps |
+| `0382d09` | docs: CI smoke test result, proxy CIDR residual risk |
+| `998525c` | ci: remove automatic GitHub Pages deployment on merge to main |
+| `1388513` | fix(deploy): restrictive trusted-proxy configuration for the client IP (R19) |
+| `837f29b` | feat(staging): isolated staging on a local Supabase stack, e2e and restore rehearsal incl. auth |
+| `a0406cd` | fix(staging): comma-separated TRUSTED_PROXIES |
+| `c35bf5e` | docs: central nginx / Cloudflare Tunnel integration, trusted proxy, staging; runbook restore rehearsal |
+| `b144f2c` | fix(restore): exclude Supabase-managed tables the restoring role cannot write |
+| `93ec629` | test(restore): storage is verified by DB fingerprint only |
+| `9c6ac92` | feat(restore): manifest-based acceptance gate for the restore rehearsal |
+| `a47397b` | fix(restore): (Annahme falsch, durch `68e0929` zurückgenommen) |
+| `68e0929` | fix(restore): compare effective ACLs instead of their representation |
+| *(dieser Commit)* | docs: Testbericht, Änderungsübersicht |
 
 ## Geänderte Dateien
 
@@ -143,8 +159,11 @@ Ergebnis: `npm audit` 0 Schwachstellen, Build ohne Warnungen. Sollte der ursprü
 ### Vercel-Preview-Deployments für diesen Branch abgeschaltet
 Das Repository ist mit dem Vercel-Projekt `semester2-plattform` verknüpft. Dessen Git-Integration würde beim Push automatisch ein Preview-Deployment des neuen Frontends gegen die **Produktions-Supabase** bauen; Registrierungen dort würden Konten im Produktionsprojekt anlegen. `vercel.json` deaktiviert deshalb Git-Deployments für `security/*`. Für `main` ändert sich nichts. Der Status des Vercel-Projekts selbst konnte nicht geprüft werden, weil die Vercel-CLI nicht angemeldet ist.
 
-### Hinweis für einen späteren Merge (nicht freigegeben)
-`.github/workflows/deploy.yml` (GitHub Pages) läuft bei jedem Push auf `main` und nutzt Node 20. Ein Merge würde das neue Frontend auf GitHub Pages veröffentlichen. Dort gibt es keine `/api/ics`, die Kalendersynchronisation fällt also aus. Außerdem verlangt `package.json` Node ≥ 22.9. Vor einem Merge: Workflow abschalten oder auf Node 22 umstellen (Runbook Phase 9).
+### GitHub-Pages-Deployment entfernt
+`.github/workflows/deploy.yml` (GitHub Pages, Node 20) ist gelöscht (`998525c`). Ein Merge in `main` veröffentlicht nichts mehr automatisch; Hosting künftig auf dem Dell. Die bereits veröffentlichte alte Seite bleibt online, bis Pages in den Repository-Einstellungen abgeschaltet wird (R4, freigabepflichtig).
+
+### Interpretation „redundanter erster Daten-Dump“
+Runbook 0.1 erzeugte zwei Daten-Dumps (`data.sql` im Supabase-Format und `pg_dump -Fc full.dump`). Nur `data.sql` wird für die Wiederherstellung genutzt; `full.dump` ist entfernt. Unabhängige Zweitkopie bleibt der vorhandene verschlüsselte Gesamt-Dump.
 
 ## Deliverables
 
@@ -154,14 +173,15 @@ Das Repository ist mit dem Vercel-Projekt `semester2-plattform` verknüpft. Dess
 | Security Review Report | `docs/security/02-SECURITY-REVIEW.md` |
 | Test Report | `docs/security/03-TEST-REPORT.md` |
 | Verbleibende Risiken | `docs/security/04-RESTRISIKEN.md` |
-| Architecture Decision Records | `docs/adr/0001` … `0008` |
+| Architecture Decision Records | `docs/adr/0001` … `0009` |
 | Versionierte SQL-Migrationen | `supabase/migrations/20261217*.sql`, Rollbacks in `supabase/rollback/` |
 | Migration Runbook | `docs/runbook/MIGRATION-RUNBOOK.md` |
 | Rollback Guide | `docs/runbook/ROLLBACK.md` |
 | Deployment Guide | `docs/deployment/DEPLOYMENT.md` |
 
 ## Offene, freigabepflichtige Schritte 🔒
-1. Branch pushen und Pull Request öffnen (CI inkl. Docker-Smoke-Test).
+1. ~~Branch pushen und Pull Request öffnen~~ erledigt (PR #1).
+1. Wiederherstellungsprobe mit Produktionsdaten auf dem Dell (Runbook 0.1/0.3).
 2. Supabase-Projekteinstellungen (Runbook Phase 1).
 3. Migrationen in Produktion (Runbook Phase 2), zuvor Generalprobe auf dem Dell.
 4. Deployment auf dem Dell und Cloudflare Tunnel.
