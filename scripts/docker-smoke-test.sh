@@ -12,7 +12,14 @@ export VITE_SUPABASE_URL=${SMOKE_SUPABASE_URL:-https://smoke-test.supabase.co}
 export VITE_SUPABASE_ANON_KEY=${SMOKE_ANON_KEY:-smoke-test-anon-key}
 export WEB_PORT=$PORT APP_VERSION=smoke CSP_HEADER=Content-Security-Policy
 compose() { docker compose -p "$PROJECT" --env-file /dev/null -f docker-compose.yml "$@"; }
-cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup() {
+  local rc=$?
+  if [ $rc -ne 0 ]; then   # show why it failed before the containers are removed
+    echo "== compose ps"; compose ps -a || true
+    echo "== container logs"; compose logs --no-color --tail 80 || true
+  fi
+  compose down -v --remove-orphans >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 
 fail=0

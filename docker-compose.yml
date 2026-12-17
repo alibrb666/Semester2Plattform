@@ -32,9 +32,9 @@ services:
       NGINX_ENVSUBST_FILTER: "^(SUPABASE_URL|SUPABASE_WS_URL|CSP_HEADER|TRUSTED_PROXY_CIDR)$"
     ports:
       - "127.0.0.1:${WEB_PORT:-8080}:8080"   # only reachable locally / via the tunnel
-    tmpfs:
-      - /tmp
-      - /etc/nginx/conf.d
+    tmpfs:   # writable for the unprivileged nginx user (uid 101); root fs stays read-only
+      - /tmp:mode=1777
+      - /etc/nginx/conf.d:mode=1777
     depends_on:
       api:
         condition: service_healthy
@@ -55,7 +55,7 @@ services:
       ICS_TIMEOUT_MS: ${ICS_TIMEOUT_MS:-10000}
       ICS_RATE_PER_USER_PER_MIN: ${ICS_RATE_PER_USER_PER_MIN:-6}
       TRUST_PROXY_HEADER: x-real-ip
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:mode=1777"]
     networks: [app]        # no published port; egress needed for Supabase + calendar hosts
     mem_limit: 128m
     pids_limit: 64
